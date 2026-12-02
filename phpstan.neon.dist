@@ -6,3 +6,17 @@ parameters:
         - database
         - routes
     tmpDir: build/phpstan
+
+    # Registers this package's service provider with the application Larastan
+    # boots, so the views it loads are known to the analysis. See the file.
+    bootstrapFiles:
+        - phpstan-bootstrap.php
+
+    # This is a package, so its config and views live beside its source rather
+    # than in an application. Without these, Larastan resolves config_path()
+    # and the view finder against the Testbench skeleton and reports the
+    # package's own config and views as if they belonged nowhere.
+    configDirectories:
+        - %currentWorkingDirectory%/config
+    viewDirectories:
+        - %currentWorkingDirectory%/resources/views

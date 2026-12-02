@@ -1,7 +1,9 @@
 ---
 name: avonez-laravel-pos-printer-client-development
 description: >
-  Configure and apply the Avonez Laravel Pos Printer Client package in Laravel applications.
+  Configure and apply the Avonez Laravel Pos Printer Client package in Laravel applications:
+  pair POS print servers by QR code, store printers and role assignments per owner, and
+  print receipts, labels and documents from the browser or the server.
 license: MIT
 metadata:
   author: AvonezTech
@@ -9,33 +11,146 @@ metadata:
 
 # Avonez Laravel Pos Printer Client
 
-Use this skill when a Laravel application needs to integrate the Avonez Laravel Pos Printer Client package.
+Use this skill when a Laravel application needs to integrate the Avonez Laravel Pos
+Printer Client package.
 
 ## Primary Goal
 
-- apply the `avonez-tech/avonez-laravel-pos-printer-client` package's public API in the smallest correct way
+- apply the `avonez-tech/avonez-laravel-pos-printer-client` package's public API in the
+  smallest correct way
+
+## The one constraint that shapes every decision
+
+The print server answers **only on its own local network**. A hosted Laravel application
+cannot reach it.
+
+- printing and pairing run in the **browser**, through the package's JavaScript client
+- Laravel **stores** what the browser found: stations, printers, role assignments
+- server-side printing works only where the app shares the printers' network
+
+Never write server-side printing into a hosted request path and expect it to work. It
+raises `PrinterUnreachable`, which is the normal answer off-network, not a bug.
 
 ## Workflow
 
 ### 1. Inspect the Laravel app context
 
 - confirm the app is a Laravel project
-- inspect the target code paths where the package should be applied
+- find the model that owns printers (branch, outlet, organisation) and how the current one
+  is known at run time
+- find the POS screens that will print
 
-### 2. Apply the package's public API
+### 2. Install and migrate
 
-Document how to integrate Avonez Laravel Pos Printer Client here, replacing this placeholder with the integration steps for your package.
+```bash
+composer require avonez-tech/avonez-laravel-pos-printer-client
+php artisan vendor:publish --tag="avonez-laravel-pos-printer-client-migrations"
+php artisan migrate
+```
+
+### 3. Register an owner resolver — required
+
+Every station belongs to an owner, which only the application knows. Without a resolver,
+any owner-scoped call throws `OwnerNotResolvable`.
+
+```php
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Facades\AvonezPosPrinterClient;
+
+// In a service provider's boot():
+AvonezPosPrinterClient::resolveOwnerUsing(fn () => auth()->user()?->branch);
+```
+
+Or implement `Contracts\ResolvesPrinterOwner` and set
+`AVONEZ_POS_PRINTER_OWNER_RESOLVER` to that class.
+
+### 4. Pair a station and assign roles
+
+```blade
+<livewire:avonez-pos-printer.scan-printer />
+<livewire:avonez-pos-printer.printer-devices />
+```
+
+Aliases use dots, not `::` — Livewire reads `::` as a component namespace. Camera scanning
+needs HTTPS or `localhost`; both components offer pasting the code by hand otherwise.
+
+To pair without the component:
+
+```php
+AvonezPosPrinterClient::register($scannedPayload, name: 'Front counter');
+```
+
+A role can name a printer, or a printer *type* and let the print server pick:
+
+```php
+AvonezPosPrinterClient::assign('kot', $device, $printer, copies: 2);
+AvonezPosPrinterClient::assign('receipt', $device, type: 'thermal_bill_printer');
+```
+
+### 5. Print from the browser
+
+```js
+import { PosPrinterClient, fetchDevices } from '/avonez-pos-printer/avonez-pos-printer.js';
+
+const { devices } = await fetchDevices();            // authenticated, owner-scoped
+const printer = PosPrinterClient.fromDevice(devices[0]);
+
+const job = await printer.templatePrintForRole(devices[0].roles.kot, 'pos/kot', {
+    heading: 'KITCHEN ORDER',
+    table: 'T-04',
+});
+```
+
+Other calls: `health()`, `verify()`, `printers()`, `print(file, opts)`,
+`preview(file, opts)`, `job(id)`, `templates()`, `template(key)`, `templatePrint()`,
+`templateImage()` (PNG data URIs for preview), `templatePdf()` (Blob),
+`templateReceipt()`, `printTemplateInBrowser()`.
+
+### 6. Print from the server only where the network allows
+
+```php
+$job = AvonezPosPrinterClient::printTemplateFor('kot', 'pos/kot', ['table' => 'T-04']);
+
+$printer = AvonezPosPrinterClient::for($device);
+$printer->health()->ok;
+$printer->templatePdf('a4/estimate', ['document_number' => 'EST-1']);
+```
+
+Ask the server for a layout's accepted attributes with `templates()` instead of guessing:
+it rejects an attribute it never declared with a 422.
 
 ## Rules, References, and Templates
 
 Read before executing:
 
-- no additional resource files for this skill
+- `config/avonez-laravel-pos-printer-client.php` — owner resolver, roles, tables, routes,
+  Livewire aliases, timeouts
+- publish tags: `-config`, `-views`, `-assets`, `-migrations`, or the umbrella
+  `avonez-laravel-pos-printer-client`
+- endpoints: `GET|POST /avonez-pos-printer/devices`,
+  `GET /avonez-pos-printer/devices/{device}`,
+  `POST /avonez-pos-printer/devices/{device}/sync`, guarded by `['web', 'auth']`
+- layouts: `pos/kot`, `pos/bot`, `pos/estimate`, `pos/purchase`, `a4/estimate`,
+  `a4/purchase`, `label/inventory-w-70-h-30-mm`
+- exceptions: `PrinterUnreachable`, `PrinterRequestFailed` (carries `status`, `payload`,
+  `job()`), `InvalidSetupCode`, `OwnerNotResolvable`, all extending `PosPrinterException`
 
 ## Examples
 
-- describe a representative integration scenario for Avonez Laravel Pos Printer Client
+- a till pairs its counter printer by scanning the print server's QR code, then prints
+  kitchen tickets through the `kot` role with no printer name in the POS code
+- a head-office screen lists every branch's stations, read through the owner resolver, and
+  reassigns the `label` role to new hardware without a deploy
+- a nightly job on the counter machine prints an A4 purchase order server-side, catching
+  `PrinterRequestFailed` and reading `job()` for the spooler's reason
 
 ## Anti-patterns
 
 - do not document package internals here; keep the skill focused on adoption in Laravel apps
+- do not assume the printer service is always available at localhost
+- do not print server-side from a hosted request; the print server is LAN-only
+- do not expose `/avonez-pos-printer/devices` more widely than needed: the response carries
+  print server tokens, so add `can:` middleware or the `routes.ability` config where being
+  logged in is not enough
+- do not hard-code printer names in POS code; assign a role and ask for the role
+- do not trust a browser-supplied printer list for anything but printer names; the token
+  comes only from the pairing payload

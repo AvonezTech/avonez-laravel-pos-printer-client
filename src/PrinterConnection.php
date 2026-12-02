@@ -1,0 +1,386 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AvonezPosPrinterClient\AvonezPosPrinterClient;
+
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PreviewResult;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\ReceiptResult;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\TemplateDefinition;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterRequestFailed;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterUnreachable;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
+use SensitiveParameter;
+
+/**
+ * Every call the print server answers, against one server.
+ *
+ * Built around one base URL and one token, because a deployment has a print
+ * server per counter and each issues its own token. Resolve one from the
+ * manager rather than constructing it: AvonezPosPrinterClient::for($device).
+ *
+ * Reachability is the thing to keep in mind. The print server listens on its
+ * own local network, so this class works from a machine on that network — a
+ * till, an on-premise app, a local queue worker — and raises PrinterUnreachable
+ * from anywhere else. That is why the browser client exists; this one is for
+ * server-side work such as health checks, pairing verification and syncing the
+ * printer list.
+ */
+class PrinterConnection
+{
+    /**
+     * @param  int  $timeout  Seconds to wait for the whole request.
+     * @param  int  $connectTimeout  Seconds to wait for the connection itself.
+     */
+    public function __construct(
+        public readonly string $baseUrl,
+        #[SensitiveParameter]
+        protected readonly ?string $token = null,
+        protected readonly string $apiPrefix = '/api',
+        protected readonly int $timeout = 10,
+        protected readonly int $connectTimeout = 3,
+        protected readonly int $retries = 0,
+        protected readonly int $retryDelay = 100,
+    ) {}
+
+    /**
+     * Is the server up and answering?
+     *
+     * Never throws for an unreachable server: the caller is asking exactly that
+     * question, and off-network is the normal answer rather than a fault.
+     */
+    public function health(?string $endpoint = null): HealthStatus
+    {
+        $endpoint ??= $this->apiPrefix.'/health';
+
+        try {
+            $response = $this->request(authenticated: false)->get($endpoint);
+        } catch (ConnectionException) {
+            return HealthStatus::unreachable();
+        }
+
+        if ($response->failed()) {
+            return new HealthStatus(ok: false, status: 'http_'.$response->status());
+        }
+
+        return HealthStatus::fromArray($this->payload($response));
+    }
+
+    /** True when the server is up and the token it holds matches ours. */
+    public function verify(): bool
+    {
+        if (! $this->health()->ok) {
+            return false;
+        }
+
+        try {
+            $this->printers();
+        } catch (PrinterRequestFailed|PrinterUnreachable) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * The enabled printers, ordered by name.
+     *
+     * @return list<PrinterInfo>
+     */
+    public function printers(): array
+    {
+        $response = $this->send(fn (PendingRequest $request): Response => $request->get($this->url('/printers')), 'Listing printers');
+
+        /** @var list<PrinterInfo> $printers */
+        $printers = array_values(array_map(
+            PrinterInfo::fromArray(...),
+            array_filter($this->list($response), is_array(...)),
+        ));
+
+        return $printers;
+    }
+
+    /** One recorded job, including its status and any error. */
+    public function job(int $id): PrintJob
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->url('/jobs/'.$id)),
+            sprintf('Fetching job %d', $id),
+        );
+
+        return PrintJob::fromArray($this->payload($response));
+    }
+
+    /**
+     * Render an uploaded PDF or image without printing it.
+     *
+     * @param  UploadedFile|string  $file  An uploaded file, or a path on disk.
+     */
+    public function preview(UploadedFile|string $file, ?string $printer = null, PrinterType|string|null $type = null): PreviewResult
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $this->attach($request, $file)
+                ->post($this->url('/preview'), array_filter([
+                    'printer' => $printer,
+                    'type' => $this->typeValue($type),
+                ], static fn (mixed $value): bool => $value !== null)),
+            'Previewing the file',
+        );
+
+        return PreviewResult::fromArray($this->payload($response));
+    }
+
+    /**
+     * Print an uploaded PDF or image.
+     *
+     * @param  UploadedFile|string  $file  An uploaded file, or a path on disk.
+     *
+     * @throws PrinterRequestFailed when the job is refused or the printer fails,
+     *                              in which case the recorded job is on the exception.
+     */
+    public function print(UploadedFile|string $file, ?string $printer = null, PrinterType|string|null $type = null, int $copies = 1): PrintJob
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $this->attach($request, $file)
+                ->post($this->url('/print'), array_filter([
+                    'printer' => $printer,
+                    'type' => $this->typeValue($type),
+                    'copies' => $copies,
+                ], static fn (mixed $value): bool => $value !== null)),
+            'Printing the file',
+        );
+
+        return PrintJob::fromArray($this->payload($response));
+    }
+
+    /**
+     * Every registered layout with its page size and accepted attributes.
+     *
+     * @return list<TemplateDefinition>
+     */
+    public function templates(): array
+    {
+        $response = $this->send(fn (PendingRequest $request): Response => $request->get($this->url('/templates')), 'Listing templates');
+
+        $payload = $this->payload($response);
+        $templates = is_array($payload['templates'] ?? null) ? $payload['templates'] : [];
+
+        /** @var list<TemplateDefinition> $definitions */
+        $definitions = array_values(array_map(
+            TemplateDefinition::fromArray(...),
+            array_filter($templates, is_array(...)),
+        ));
+
+        return $definitions;
+    }
+
+    /** One layout, with the attributes it accepts and their defaults. */
+    public function template(string $key): TemplateDefinition
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->templateUrl($key)),
+            sprintf('Describing template "%s"', $key),
+        );
+
+        return TemplateDefinition::fromArray($this->payload($response));
+    }
+
+    /**
+     * A layout as raw PDF bytes, drawn on the paper the template declares.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public function templatePdf(string $key, array $attributes = []): string
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/pdf'), ['attributes' => $attributes]),
+            sprintf('Rendering template "%s" as PDF', $key),
+        );
+
+        return $response->body();
+    }
+
+    /**
+     * A layout as one PNG data URI per page.
+     *
+     * Naming a thermal printer renders its actual printable bitmap, in
+     * monochrome and at the width of the paper, rather than a screen rendering.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  int|null  $width  Image width in pixels, 64 to 4096.
+     */
+    public function templateImage(string $key, array $attributes = [], ?string $printer = null, ?int $width = null): PreviewResult
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/image'), array_filter([
+                'attributes' => $attributes,
+                'printer' => $printer,
+                'width' => $width,
+            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
+            sprintf('Previewing template "%s"', $key),
+        );
+
+        return PreviewResult::fromArray($this->payload($response));
+    }
+
+    /**
+     * A layout as plain text.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  int|null  $columns  Characters per line, 24 to 96.
+     */
+    public function templateReceipt(string $key, array $attributes = [], ?string $printer = null, ?int $columns = null): ReceiptResult
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/receipt'), array_filter([
+                'attributes' => $attributes,
+                'printer' => $printer,
+                'columns' => $columns,
+            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
+            sprintf('Rendering template "%s" as text', $key),
+        );
+
+        return ReceiptResult::fromArray($this->payload($response));
+    }
+
+    /**
+     * Draw a layout and send it to a printer.
+     *
+     * @param  array<string, mixed>  $attributes  Only keys the template declares.
+     *
+     * @throws PrinterRequestFailed for an unknown template, an undeclared
+     *                              attribute, or a printer that failed.
+     */
+    public function templatePrint(
+        string $key,
+        array $attributes = [],
+        ?string $printer = null,
+        PrinterType|string|null $type = null,
+        int $copies = 1,
+    ): PrintJob {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/print'), array_filter([
+                'attributes' => $attributes,
+                'printer' => $printer,
+                'type' => $this->typeValue($type),
+                'copies' => $copies,
+            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
+            sprintf('Printing template "%s"', $key),
+        );
+
+        return PrintJob::fromArray($this->payload($response));
+    }
+
+    /** The pending request, for a call this class does not wrap. */
+    public function request(bool $authenticated = true): PendingRequest
+    {
+        $request = Http::baseUrl($this->baseUrl)
+            ->timeout($this->timeout)
+            ->connectTimeout($this->connectTimeout)
+            ->acceptJson();
+
+        if ($this->retries > 0) {
+            $request = $request->retry($this->retries + 1, $this->retryDelay, throw: false);
+        }
+
+        return $authenticated && $this->token !== null && $this->token !== ''
+            ? $request->withToken($this->token)
+            : $request;
+    }
+
+    /**
+     * Run a call, turning transport and HTTP failures into this package's
+     * exceptions so callers never have to read status codes.
+     *
+     * @param  callable(PendingRequest): Response  $call
+     *
+     * @throws PrinterUnreachable|PrinterRequestFailed
+     */
+    protected function send(callable $call, string $context): Response
+    {
+        try {
+            $response = $call($this->request());
+        } catch (ConnectionException $e) {
+            throw PrinterUnreachable::at($this->baseUrl, $e);
+        }
+
+        if ($response->status() === 401) {
+            throw PrinterRequestFailed::unauthenticated($context);
+        }
+
+        if ($response->failed()) {
+            throw PrinterRequestFailed::fromResponse($response, $context);
+        }
+
+        return $response;
+    }
+
+    /**
+     * The print endpoints take multipart/form-data, so a path is streamed from
+     * disk and an uploaded file keeps its original name — the server records it
+     * on the job.
+     */
+    protected function attach(PendingRequest $request, UploadedFile|string $file): PendingRequest
+    {
+        if ($file instanceof UploadedFile) {
+            return $request->attach('file', $file->getContent(), $file->getClientOriginalName());
+        }
+
+        return $request->attach('file', fopen($file, 'r') ?: '', basename($file));
+    }
+
+    protected function url(string $path): string
+    {
+        return rtrim($this->apiPrefix, '/').'/'.ltrim($path, '/');
+    }
+
+    /**
+     * A template key carries one slash, as in "pos/kot", and both halves belong
+     * in the path rather than encoded into a single segment.
+     */
+    protected function templateUrl(string $key, string $suffix = ''): string
+    {
+        $segments = array_map(rawurlencode(...), explode('/', trim($key, '/')));
+
+        return $this->url('/templates/'.implode('/', $segments)).$suffix;
+    }
+
+    protected function typeValue(PrinterType|string|null $type): ?string
+    {
+        return $type instanceof PrinterType ? $type->value : $type;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function payload(Response $response): array
+    {
+        $decoded = $response->json();
+
+        /** @var array<string, mixed> $payload */
+        $payload = is_array($decoded) ? $decoded : [];
+
+        return $payload;
+    }
+
+    /**
+     * @return array<int, mixed>
+     */
+    protected function list(Response $response): array
+    {
+        $decoded = $response->json();
+
+        /** @var array<int, mixed> $payload */
+        $payload = is_array($decoded) ? array_values($decoded) : [];
+
+        return $payload;
+    }
+}
