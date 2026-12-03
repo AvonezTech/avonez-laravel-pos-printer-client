@@ -6,7 +6,7 @@
     <a href="https://packagist.org/packages/avonez-tech/avonez-laravel-pos-printer-client"><img src="https://img.shields.io/packagist/v/avonez-tech/avonez-laravel-pos-printer-client.svg?style=flat-square" alt="Packagist"></a>
     <a href="https://packagist.org/packages/avonez-tech/avonez-laravel-pos-printer-client"><img src="https://img.shields.io/packagist/php-v/avonez-tech/avonez-laravel-pos-printer-client.svg?style=flat-square" alt="PHP from Packagist"></a>
     <a href="https://packagist.org/packages/avonez-tech/avonez-laravel-pos-printer-client"><img src="https://badge.laravel.cloud/badge/avonez-tech/avonez-laravel-pos-printer-client?style=flat" alt="Laravel versions"></a>
-    <a href="https://github.com/avonez-tech/avonez-laravel-pos-printer-client/actions"><img alt="GitHub Workflow Status (main)" src="https://img.shields.io/github/actions/workflow/status/avonez-tech/avonez-laravel-pos-printer-client/tests.yml?branch=main&label=Tests&style=flat-square"></a>
+    <a href="https://github.com/AvonezTech/avonez-laravel-pos-printer-client/actions"><img alt="GitHub Workflow Status (main)" src="https://img.shields.io/github/actions/workflow/status/AvonezTech/avonez-laravel-pos-printer-client/tests.yml?branch=main&label=Tests&style=flat-square"></a>
     <a href="https://packagist.org/packages/avonez-tech/avonez-laravel-pos-printer-client"><img src="https://img.shields.io/packagist/dt/avonez-tech/avonez-laravel-pos-printer-client.svg?style=flat-square" alt="Total Downloads"></a>
 </p>
 
@@ -320,7 +320,7 @@ Please review [our security policy](.github/SECURITY.md) on how to report securi
 
 ## Credits
 
-- [AvonezTech](https://github.com/avonez-tech)
+- [AvonezTech](https://github.com/AvonezTech)
 - [All Contributors](../../contributors)
 
 ## License

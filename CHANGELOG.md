@@ -1,8 +1,20 @@
 # Release Notes
 
-## [Unreleased](https://github.com/avonez-tech/avonez-laravel-pos-printer-client/compare/v0.1.0...1.x)
+## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.0...1.x)
 
 
-## [v0.1.0](https://github.com/avonez-tech/avonez-laravel-pos-printer-client/compare/...v0.1.0) - 202x-xx-xx
+## [v1.0.0](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/...v1.0.0) - 2026-12-03
 
-Initial pre-release.
+Initial stable release.
+
+### Added
+
+- `AvonezPosPrinterClient` facade and `PrinterConnection` for talking to an Avonez POS print server.
+- `PrinterDevice`, `Printer` and `PrinterAssignment` models with the three package migrations.
+- Per-owner printer resolution through the `ResolvesPrinterOwner` contract.
+- Livewire components `ScanPrinter` for pairing a print station by setup code and `PrinterDevices` for managing paired devices, registered under configurable aliases.
+- Device and printer endpoints behind the configured middleware, plus a public `avonez-pos-printer.js` browser client route.
+- Typed data objects (`PrinterInfo`, `PrintJob`, `ReceiptResult`, `PreviewResult`, `TemplateDefinition`, `PageSize`, `HealthStatus`) and enums (`PrinterType`, `PrinterConnection`, `JobStatus`).
+- Dedicated exceptions: `PrinterUnreachable`, `PrinterRequestFailed`, `InvalidSetupCode`, `OwnerNotResolvable`.
+- Publish tags for config, views, assets and migrations, and a bundled Laravel Boost skill.
+- Support for PHP 8.3–8.5, Laravel 12 and 13, and Livewire 3 and 4.
