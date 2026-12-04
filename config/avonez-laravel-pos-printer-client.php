@@ -114,6 +114,10 @@ return [
 
         'validate' => (bool) env('AVONEZ_POS_PRINTER_VALIDATE_ATTRIBUTES', true),
 
+        // Ask the print server to refuse a template payload that omits required attributes,
+        // instead of filling the gap with the layout's demo values.
+        'strict' => (bool) env('AVONEZ_POS_PRINTER_STRICT_TEMPLATES', false),
+
     ],
 
     /*

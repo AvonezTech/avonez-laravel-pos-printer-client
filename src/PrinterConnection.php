@@ -13,10 +13,14 @@ use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\TemplateDefinition;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterRequestFailed;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterUnreachable;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use SensitiveParameter;
@@ -107,6 +111,33 @@ class PrinterConnection
         ));
 
         return $printers;
+    }
+
+    /**
+     * The server's recorded jobs, newest first.
+     *
+     * @param  array{printer?: int|string, status?: string, since?: DateTimeInterface|string, page?: int, per_page?: int}  $filters
+     * @return Collection<int, PrintJob>
+     */
+    public function jobs(array $filters = []): Collection
+    {
+        $query = array_filter(Arr::only($filters, ['printer', 'status', 'since', 'page', 'per_page']), static fn (mixed $value): bool => $value !== null && $value !== '');
+
+        if (($query['since'] ?? null) instanceof DateTimeInterface) {
+            $query['since'] = CarbonImmutable::instance($query['since'])->utc()->format('Y-m-d\TH:i:s\Z');
+        }
+
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->url('/jobs'), $query),
+            'Listing jobs',
+        );
+
+        $rows = $this->payload($response)['data'] ?? [];
+
+        return collect(is_array($rows) ? $rows : [])
+            ->filter(static fn (mixed $row): bool => is_array($row))
+            ->map(static fn (array $row): PrintJob => PrintJob::fromArray($row))
+            ->values();
     }
 
     /** One recorded job, including its status and any error. */
@@ -430,7 +461,9 @@ class PrinterConnection
     {
         $segments = array_map(rawurlencode(...), explode('/', trim($key, '/')));
 
-        return $this->url('/templates/'.implode('/', $segments)).$suffix;
+        $strict = $suffix !== '' && config('avonez-laravel-pos-printer-client.templates.strict', false) ? '?strict=1' : '';
+
+        return $this->url('/templates/'.implode('/', $segments)).$suffix.$strict;
     }
 
     protected function typeValue(PrinterType|string|null $type): ?string

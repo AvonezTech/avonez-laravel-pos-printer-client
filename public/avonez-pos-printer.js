@@ -202,7 +202,7 @@ export class PosPrinterClient {
    * @param {{endpoint: string}|null} [options.jobLog] Where to record each print's outcome
    *        (the package's devices/{id}/jobs endpoint). Best effort: never throws.
    */
-  constructor({ url, token = null, apiPrefix = '/api', timeout = 15000, jobLog = null } = {}) {
+  constructor({ url, token = null, apiPrefix = '/api', timeout = 15000, jobLog = null, strict = false } = {}) {
     if (!url) {
       throw new PosPrinterError('A print server address is required.');
     }
@@ -212,6 +212,7 @@ export class PosPrinterClient {
     this.apiPrefix = `/${String(apiPrefix).replace(/^\/+|\/+$/g, '')}`;
     this.timeout = timeout;
     this.jobLog = jobLog;
+    this.strict = strict;
   }
 
   static fromSetupPayload(payload, options = {}) {
@@ -333,6 +334,19 @@ export class PosPrinterClient {
     return this.#json('GET', `/jobs/${encodeURIComponent(id)}`);
   }
 
+  /**
+   * The server's recorded jobs, newest first. Filters: printer, status
+   * (pending|printed|failed), since (ISO 8601 with timezone), page, per_page.
+   * Resolves with { data, meta: { page, per_page, total } }.
+   */
+  jobs({ printer = null, status = null, since = null, page = null, perPage = null } = {}) {
+    const query = new URLSearchParams(
+      Object.entries(this.#clean({ printer, status, since, page, per_page: perPage })).map(([k, v]) => [k, String(v)]),
+    ).toString();
+
+    return this.#json('GET', query ? `/jobs?${query}` : '/jobs');
+  }
+
   // -- Templates ------------------------------------------------------------
 
   /** Every layout with its page size and accepted attributes. */
@@ -349,7 +363,7 @@ export class PosPrinterClient {
 
   /** A layout as a PDF Blob, ready for an <iframe>, a download or window.print(). */
   templatePdf(key, attributes = {}) {
-    return this.#blob('POST', `${this.#templatePath(key)}/pdf`, { attributes });
+    return this.#blob('POST', this.#templatePost(key, '/pdf'), { attributes });
   }
 
   /**
@@ -357,18 +371,18 @@ export class PosPrinterClient {
    * bitmap that printer would receive rather than a screen rendering.
    */
   templateImage(key, attributes = {}, { printer = null, width = null } = {}) {
-    return this.#json('POST', `${this.#templatePath(key)}/image`, this.#clean({ attributes, printer, width }));
+    return this.#json('POST', this.#templatePost(key, '/image'), this.#clean({ attributes, printer, width }));
   }
 
   /** A layout as plain text, for a text-mode printer or for a log. */
   templateReceipt(key, attributes = {}, { printer = null, columns = null } = {}) {
-    return this.#json('POST', `${this.#templatePath(key)}/receipt`, this.#clean({ attributes, printer, columns }));
+    return this.#json('POST', this.#templatePost(key, '/receipt'), this.#clean({ attributes, printer, columns }));
   }
 
   /** Draw a layout and print it. Resolves with the recorded job. */
   templatePrint(key, attributes = {}, { printer = null, type = null, copies = 1, role = null } = {}) {
     return this.#logged(
-      () => this.#json('POST', `${this.#templatePath(key)}/print`, this.#clean({ attributes, printer, type, copies })),
+      () => this.#json('POST', this.#templatePost(key, '/print'), this.#clean({ attributes, printer, type, copies })),
       { printer, copies, template: key, role },
     );
   }
@@ -475,6 +489,11 @@ export class PosPrinterClient {
     } catch {
       // The print already happened; a missing log line must not turn it into a failure.
     }
+  }
+
+  /** Template POST path; strict asks the server to refuse a payload missing required attributes. */
+  #templatePost(key, suffix) {
+    return `${this.#templatePath(key)}${suffix}${this.strict ? '?strict=1' : ''}`;
   }
 
   /** A template key carries one slash ("pos/kot"); both halves are path segments. */

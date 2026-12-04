@@ -1,5 +1,7 @@
 # Print server (printer driver) changes requested by the Laravel client
 
+> Status: the driver now implements items 1–3 (jobs index, `local` in the pairing code, `required`/`item_keys` and `?strict=1`); the package consumes them from v1.0.2. Item 4 remains open.
+
 Changes below need the print server API itself, not this package. The client already
 works without them (see "Client behaviour today"); each one removes a workaround.
 

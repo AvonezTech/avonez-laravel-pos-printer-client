@@ -129,6 +129,8 @@ so the package checks `$definition->validate($attributes)` and throws before sen
 attribute you omit is filled with the layout's demo value — "ACME Store, 123 Example Street"
 on a real receipt means an attribute was dropped.
 
+`AvonezPosPrinterClient::for($device)->jobs([...])` / `client.jobs({...})` list the server's jobs; `templates.strict` (or `strict: true` in JS) makes the server refuse missing required attributes.
+
 `fromDevice()` clients record each print to `PrinterDevice::jobs()` (table
 `avonez_pos_printer_jobs`); the print server itself offers no job list.
 

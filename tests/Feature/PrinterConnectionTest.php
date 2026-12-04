@@ -301,3 +301,34 @@ it('honours a configured api prefix', function () {
 
     Http::assertSent(fn (Request $request): bool => $request->url() === 'http://10.0.0.5:9123/printer-api/printers');
 });
+
+it('lists the server jobs newest first with filters', function () {
+    Http::fake(['*/api/jobs*' => Http::response([
+        'data' => [
+            ['id' => 9, 'printer_id' => 1, 'status' => 'printed'],
+            ['id' => 8, 'printer_id' => 1, 'status' => 'failed', 'error' => 'Out of paper'],
+        ],
+        'meta' => ['page' => 1, 'per_page' => 25, 'total' => 2],
+    ])]);
+
+    $jobs = connection()->jobs(['printer' => 1, 'status' => 'printed', 'since' => new DateTimeImmutable('2026-01-01T10:00:00+00:00')]);
+
+    expect($jobs)->toHaveCount(2)
+        ->and($jobs->first()->id)->toBe(9)
+        ->and($jobs->last()->failed())->toBeTrue();
+
+    Http::assertSent(fn ($request) => $request->method() === 'GET'
+        && str_contains($request->url(), 'printer=1')
+        && str_contains($request->url(), 'status=printed')
+        && str_contains($request->url(), 'since=2026-01-01T10%3A00%3A00Z'));
+});
+
+it('asks the server for strict template validation when configured', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.strict', true);
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+    Http::fake(['*' => Http::response(['id' => 1, 'status' => 'printed'])]);
+
+    connection()->templatePrint('pos/kot', ['table' => 'T-04']);
+
+    Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/templates/pos/kot/print?strict=1'));
+});

@@ -340,10 +340,28 @@ matters — add a `can:` entry to the middleware, or name an ability:
 
 Tokens are encrypted at rest with your application key.
 
+### Strict templates
+
+By default the print server fills any attribute you omit with the layout's demo values. Set
+`AVONEZ_POS_PRINTER_STRICT_TEMPLATES=true` (config `templates.strict`), or
+`new PosPrinterClient({ ..., strict: true })` in the browser, to send `?strict=1` so the
+server refuses a payload that leaves out a required attribute
+(`TemplateDefinition::requiredAttributeNames()`). Requires a print server that supports it.
+
 ### Job history
 
-The print server can only describe a job whose id you already hold (`GET /api/jobs/{id}`),
-so the package keeps its own record in `avonez_pos_printer_jobs`: device, printer, layout,
+Print servers that expose `GET /api/jobs` can be listed directly — newest first, filtered by
+printer, status and `since`:
+
+```php
+AvonezPosPrinterClient::for($device)->jobs(['status' => 'failed', 'per_page' => 50]); // Collection<PrintJob>
+```
+
+```js
+const { data, meta } = await client.jobs({ status: 'failed', perPage: 50 });
+```
+
+The server cannot know who pressed print, so the package also keeps its own record in `avonez_pos_printer_jobs`: device, printer, layout,
 role, status, the server's job id, any error, the operator and the time.
 
 ```php
