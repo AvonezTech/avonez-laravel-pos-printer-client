@@ -40,6 +40,25 @@ class PrinterRequestFailed extends PosPrinterException
         );
     }
 
+    /**
+     * @param  list<string>  $undeclared
+     * @param  list<string>  $accepted
+     */
+    public static function undeclaredAttributes(string $template, array $undeclared, array $accepted): self
+    {
+        return new self(
+            sprintf(
+                'Template "%s" does not declare %s: %s. It accepts: %s.',
+                $template,
+                count($undeclared) === 1 ? 'the attribute' : 'the attributes',
+                implode(', ', $undeclared),
+                $accepted === [] ? 'no attributes' : implode(', ', $accepted),
+            ),
+            422,
+            ['undeclared' => $undeclared],
+        );
+    }
+
     public static function unauthenticated(string $context): self
     {
         return new self(

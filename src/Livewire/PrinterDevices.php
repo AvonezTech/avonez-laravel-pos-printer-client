@@ -6,6 +6,7 @@ namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Livewire;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\AvonezPosPrinterClient;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\InvalidSetupCode;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PosPrinterException;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterAssignment;
@@ -195,6 +196,34 @@ class PrinterDevices extends Component
         $device->forceFill(['name' => $name])->save();
 
         $this->status = 'Renamed.';
+    }
+
+    /**
+     * Record the address this terminal's browser reaches the server on, or
+     * clear it (blank) to derive one again. The paired base_url is untouched.
+     */
+    public function setBrowserUrl(int $deviceId, string $url): void
+    {
+        $this->status = '';
+        $this->error = '';
+
+        $device = $this->findDevice($deviceId);
+
+        if (! $device instanceof PrinterDevice) {
+            return;
+        }
+
+        try {
+            $device->browser_url = trim($url) === '' ? null : trim($url);
+        } catch (InvalidSetupCode) {
+            $this->error = 'Enter a full address such as http://localhost:9123.';
+
+            return;
+        }
+
+        $device->save();
+
+        $this->status = $device->browser_url === null ? 'This terminal will work out the address itself.' : 'Browser address saved.';
     }
 
     public function toggleActive(int $deviceId): void

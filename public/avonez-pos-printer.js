@@ -17,14 +17,83 @@
 
 const SETUP_URI = 'posprint://setup';
 
+/**
+ * Hosts a browser treats as potentially trustworthy, so an HTTPS page may fetch
+ * plain HTTP from them. Any other http: address is mixed content and is blocked
+ * before the request leaves the tab.
+ */
+const TRUSTED_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
+
+/**
+ * Would the browser refuse to fetch this address from the current page?
+ * True for an http: address on anything but loopback, from a secure page.
+ */
+export function isMixedContentBlocked(url, pageIsSecure = typeof window !== 'undefined' && window.isSecureContext) {
+  if (!pageIsSecure) {
+    return false;
+  }
+
+  try {
+    const { protocol, hostname } = new URL(url);
+
+    return protocol === 'http:' && !TRUSTED_HOSTS.includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The addresses to try, in order, for one print server: the preferred address,
+ * then loopback aliases on the base URL's port, then the base URL itself. On a
+ * secure page the ones the browser will allow are moved ahead of those it will
+ * block. Mirrors PrinterDevice::browserUrls() on the server side.
+ */
+export function addressesFor(
+  baseUrl,
+  { preferred = null, pageIsSecure = typeof window !== 'undefined' && window.isSecureContext } = {},
+) {
+  const candidates = [];
+
+  if (preferred) {
+    candidates.push(preferred);
+  }
+
+  try {
+    const base = new URL(baseUrl);
+
+    // An https address presents a certificate for its own name, never for localhost.
+    if (base.protocol === 'http:') {
+      for (const alias of ['localhost', '127.0.0.1']) {
+        candidates.push(`http://${alias}${base.port ? `:${base.port}` : ''}`);
+      }
+    }
+  } catch {
+    // An unparsable base URL is still offered as given, below.
+  }
+
+  candidates.push(baseUrl);
+
+  const unique = [...new Set(candidates.map((url) => String(url).replace(/\/+$/, '')))];
+
+  if (!pageIsSecure) {
+    return unique;
+  }
+
+  return [
+    ...unique.filter((url) => !isMixedContentBlocked(url, true)),
+    ...unique.filter((url) => isMixedContentBlocked(url, true)),
+  ];
+}
+
 /** The print server's own error shape is {"message": "..."}; keep that wording. */
 export class PosPrinterError extends Error {
-  constructor(message, { status = 0, payload = null, cause = null } = {}) {
+  constructor(message, { status = 0, payload = null, cause = null, blocked = false } = {}) {
     super(message);
     this.name = 'PosPrinterError';
     this.status = status;
     this.payload = payload;
     this.cause = cause;
+    this.isBlocked = blocked;
   }
 
   /** True when the stored token is no longer the server's. */
@@ -34,7 +103,7 @@ export class PosPrinterError extends Error {
 
   /** True when nothing answered: wrong network, server not running. */
   get isUnreachable() {
-    return this.status === 0;
+    return this.status === 0 && !this.isBlocked;
   }
 }
 
@@ -69,12 +138,24 @@ export function parseSetupPayload(payload) {
     throw new PosPrinterError('The pairing code is missing the print server token.');
   }
 
-  return { url: normalizeUrl(url), token, payload: text };
+  // The address the print server's own machine should use; ignored when malformed.
+  let local = null;
+
+  try {
+    local = parameters.get('local') ? normalizeUrl(parameters.get('local').trim()) : null;
+  } catch {
+    local = null;
+  }
+
+  return { url: normalizeUrl(url), token, local, payload: text };
 }
 
 export function looksLikeSetupPayload(payload) {
   return String(payload ?? '').trim().toLowerCase().startsWith(SETUP_URI);
 }
+
+/** The name the PHP side uses for the same check. */
+export const looksLikeSetupCode = looksLikeSetupPayload;
 
 function normalizeUrl(url) {
   let parsed;
@@ -92,6 +173,20 @@ function normalizeUrl(url) {
   return parsed.origin;
 }
 
+function blockedMessage(url) {
+  let local = 'http://localhost:9123';
+
+  try {
+    const { port } = new URL(url);
+
+    local = `http://localhost${port ? `:${port}` : ''}`;
+  } catch {
+    // Keep the default example.
+  }
+
+  return `This page is served over HTTPS, so the browser will not let it reach ${url}. Use the print server's localhost address on the machine it runs on (${local}), or serve the print server over HTTPS.`;
+}
+
 /**
  * Every call the print server answers, from the browser.
  *
@@ -104,8 +199,10 @@ export class PosPrinterClient {
    * @param {string} [options.token] Bearer token from the pairing code.
    * @param {string} [options.apiPrefix='/api']
    * @param {number} [options.timeout=15000] Milliseconds before the call is abandoned.
+   * @param {{endpoint: string}|null} [options.jobLog] Where to record each print's outcome
+   *        (the package's devices/{id}/jobs endpoint). Best effort: never throws.
    */
-  constructor({ url, token = null, apiPrefix = '/api', timeout = 15000 } = {}) {
+  constructor({ url, token = null, apiPrefix = '/api', timeout = 15000, jobLog = null } = {}) {
     if (!url) {
       throw new PosPrinterError('A print server address is required.');
     }
@@ -114,6 +211,7 @@ export class PosPrinterClient {
     this.token = token;
     this.apiPrefix = `/${String(apiPrefix).replace(/^\/+|\/+$/g, '')}`;
     this.timeout = timeout;
+    this.jobLog = jobLog;
   }
 
   static fromSetupPayload(payload, options = {}) {
@@ -123,8 +221,48 @@ export class PosPrinterClient {
   }
 
   /** Build a client from one entry of the package's devices endpoint. */
-  static fromDevice(device, options = {}) {
-    return new PosPrinterClient({ url: device.url, token: device.token, ...options });
+  static fromDevice(device, { logJobs = true, jobsEndpoint = null, ...options } = {}) {
+    const jobLog =
+      logJobs && device.id ? { endpoint: jobsEndpoint ?? `/avonez-pos-printer/devices/${device.id}/jobs` } : null;
+
+    return new PosPrinterClient({ url: device.url, token: device.token, jobLog, ...options });
+  }
+
+  /**
+   * Probe /api/health across candidate addresses and resolve to a client bound
+   * to the first that answers. Rejects when none does; the error says whether
+   * the browser blocked every address (error.isBlocked) or nothing answered, and
+   * carries each attempt in error.attempts.
+   *
+   *     const client = await PosPrinterClient.connectFirstReachable(
+   *       addressesFor(device.url, { preferred: device.browser_url }), device.token);
+   */
+  static async connectFirstReachable(urls, token = null, { probeTimeout = 3000, ...options } = {}) {
+    const attempts = [];
+
+    for (const url of [...new Set(urls)]) {
+      const client = new PosPrinterClient({ url, token, ...options });
+      const probe = new PosPrinterClient({ url, token, ...options, timeout: probeTimeout });
+      const health = await probe.health();
+
+      attempts.push({ url, status: health.status });
+
+      if (health.ok) {
+        return client;
+      }
+    }
+
+    const blocked = attempts.length > 0 && attempts.every((attempt) => attempt.status === 'blocked');
+    const error = new PosPrinterError(
+      blocked
+        ? blockedMessage(attempts[0].url)
+        : `Nothing answered at ${attempts.map((attempt) => attempt.url).join(', ')}. Check that this device is on the same network and that the print server is running.`,
+      { blocked },
+    );
+
+    error.attempts = attempts;
+
+    throw error;
   }
 
   // -- Health and discovery -------------------------------------------------
@@ -139,7 +277,9 @@ export class PosPrinterClient {
 
       return { ok: payload?.status === 'ok', status: payload?.status ?? '', payload };
     } catch (error) {
-      return { ok: false, status: error.isUnreachable ? 'unreachable' : `http_${error.status}`, payload: null };
+      const status = error.isBlocked ? 'blocked' : error.isUnreachable ? 'unreachable' : `http_${error.status}`;
+
+      return { ok: false, status, payload: null };
     }
   }
 
@@ -153,7 +293,9 @@ export class PosPrinterClient {
     const health = await this.health();
 
     if (!health.ok) {
-      return { ok: false, reason: 'unreachable', printers: [] };
+      return health.status === 'blocked'
+        ? { ok: false, reason: 'blocked', message: blockedMessage(this.url), printers: [] }
+        : { ok: false, reason: 'unreachable', printers: [] };
     }
 
     try {
@@ -161,7 +303,7 @@ export class PosPrinterClient {
     } catch (error) {
       return {
         ok: false,
-        reason: error.isUnauthenticated ? 'token' : 'error',
+        reason: error.isBlocked ? 'blocked' : error.isUnauthenticated ? 'token' : 'error',
         message: error.message,
         printers: [],
       };
@@ -180,7 +322,10 @@ export class PosPrinterClient {
 
   /** Print a PDF or image. Resolves with the recorded job. */
   print(file, { printer = null, type = null, copies = 1 } = {}) {
-    return this.#json('POST', '/print', this.#fileBody(file, { printer, type, copies }));
+    return this.#logged(() => this.#json('POST', '/print', this.#fileBody(file, { printer, type, copies })), {
+      printer,
+      copies,
+    });
   }
 
   /** One recorded job, for polling an outcome. */
@@ -221,8 +366,11 @@ export class PosPrinterClient {
   }
 
   /** Draw a layout and print it. Resolves with the recorded job. */
-  templatePrint(key, attributes = {}, { printer = null, type = null, copies = 1 } = {}) {
-    return this.#json('POST', `${this.#templatePath(key)}/print`, this.#clean({ attributes, printer, type, copies }));
+  templatePrint(key, attributes = {}, { printer = null, type = null, copies = 1, role = null } = {}) {
+    return this.#logged(
+      () => this.#json('POST', `${this.#templatePath(key)}/print`, this.#clean({ attributes, printer, type, copies })),
+      { printer, copies, template: key, role },
+    );
   }
 
   /**
@@ -238,6 +386,7 @@ export class PosPrinterClient {
       printer: role.printer ?? null,
       type: role.type ?? null,
       copies: role.copies ?? 1,
+      role: role.role ?? null,
     });
   }
 
@@ -270,6 +419,63 @@ export class PosPrinterClient {
   }
 
   // -- Internals ------------------------------------------------------------
+
+  /** Run a submission and, when a job log is set, tell the application how it ended. */
+  async #logged(submit, context) {
+    try {
+      const job = await submit();
+
+      await this.#recordJob({ ...context, status: job?.status ?? 'pending', remote_id: job?.id, error: job?.error });
+
+      return job;
+    } catch (error) {
+      await this.#recordJob({
+        ...context,
+        status: 'failed',
+        remote_id: error.payload?.id,
+        error: error.message,
+      });
+
+      throw error;
+    }
+  }
+
+  async #recordJob({ printer, template, role, status, copies, remote_id: remoteId, error }) {
+    if (!this.jobLog?.endpoint) {
+      return;
+    }
+
+    const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
+    const xsrf = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)?.[1];
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.content;
+
+    if (xsrf) {
+      headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrf);
+    } else if (csrf) {
+      headers['X-CSRF-TOKEN'] = csrf;
+    }
+
+    try {
+      await fetch(this.jobLog.endpoint, {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify(
+          this.#clean({
+            printer: printer === null || printer === undefined ? null : String(printer),
+            template,
+            role,
+            status,
+            copies,
+            remote_id: remoteId === null || remoteId === undefined ? null : String(remoteId),
+            error: error ? String(error).slice(0, 2000) : null,
+          }),
+        ),
+      });
+    } catch {
+      // The print already happened; a missing log line must not turn it into a failure.
+    }
+  }
 
   /** A template key carries one slash ("pos/kot"); both halves are path segments. */
   #templatePath(key) {
@@ -314,6 +520,12 @@ export class PosPrinterClient {
     if (body && !(body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
+    }
+
+    // A secure page cannot fetch plain http from a LAN address. Say so, rather
+    // than letting the TypeError read as "nothing answered".
+    if (isMixedContentBlocked(this.url)) {
+      throw new PosPrinterError(blockedMessage(this.url), { blocked: true });
     }
 
     const controller = new AbortController();
@@ -573,6 +785,9 @@ const AvonezPosPrinter = {
   SetupScanner,
   parseSetupPayload,
   looksLikeSetupPayload,
+  looksLikeSetupCode,
+  isMixedContentBlocked,
+  addressesFor,
   fetchDevices,
 };
 
@@ -599,6 +814,8 @@ if (typeof window !== 'undefined') {
       error: null,
       notice: null,
       manual: '',
+      manualUrl: '',
+      manualToken: '',
       supported: SetupScanner.isSupported(window.jsQR ? jsQrDecoder : null),
       unsupportedReason: SetupScanner.unsupportedReason(window.jsQR ? jsQrDecoder : null),
       scanner: null,
@@ -635,11 +852,12 @@ if (typeof window !== 'undefined') {
 
       /** Paste path, for a browser that cannot use a camera. */
       submitManual() {
-        if (!this.manual.trim()) {
-          return;
+        if (this.manual.trim()) {
+          this.pair(this.manual.trim());
+        } else if (this.manualUrl.trim() && this.manualToken.trim()) {
+          // Typing the address and token builds the same code a scan would carry.
+          this.pair(`${SETUP_URI}?${new URLSearchParams({ url: this.manualUrl.trim(), token: this.manualToken.trim() })}`);
         }
-
-        this.pair(this.manual.trim());
       },
 
       /**
@@ -654,22 +872,38 @@ if (typeof window !== 'undefined') {
 
         try {
           const code = parseSetupPayload(payload);
-          const client = new PosPrinterClient({ url: code.url, token: code.token });
+
+          // The code's own address first only when the browser may use it; otherwise
+          // the loopback aliases a print server on this very machine answers on.
+          let client;
+
+          try {
+            client = await PosPrinterClient.connectFirstReachable(addressesFor(code.url, { preferred: code.local }), code.token);
+          } catch (error) {
+            this.error = error.isBlocked
+              ? `${error.message} You can also enter the print server's address and token by hand below.`
+              : `Found the code, but nothing answered at ${code.url}. Check that this terminal is on the same network as the print server.`;
+
+            return;
+          }
+
           const result = await client.verify();
 
           if (!result.ok) {
             this.error =
-              result.reason === 'unreachable'
-                ? `Found the code, but nothing answered at ${code.url}. Check that this terminal is on the same network as the print server.`
+              result.reason === 'blocked'
+                ? result.message
                 : (result.message ?? 'The print server refused that pairing code. Reopen its pairing screen and scan again.');
 
             return;
           }
 
-          await this.$wire.pair(payload, result.printers);
+          await this.$wire.pair(payload, result.printers, client.url === code.url ? null : client.url);
 
-          this.notice = `Paired with ${code.url}.`;
+          this.notice = `Paired with ${client.url}.`;
           this.manual = '';
+          this.manualUrl = '';
+          this.manualToken = '';
         } catch (error) {
           this.error = error.message;
         } finally {

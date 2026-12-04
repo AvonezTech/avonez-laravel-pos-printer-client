@@ -123,12 +123,52 @@ unreachable — so where `BarcodeDetector` is missing, either load a decoder you
 
 or let the component fall back to pasting the code by hand, which it offers either way.
 
+A code may also carry `local`, the address the print server's own machine should use for
+itself — `posprint://setup?url=…&local=http%3A%2F%2Flocalhost%3A9123&token=…` — which the
+package stores as the device's browser address. A malformed `local` is ignored.
+
+### HTTPS pages and plain-HTTP print servers
+
+Two browser rules pull in opposite directions:
+
+- the camera (`getUserMedia`) needs a **secure** page — HTTPS or `localhost`;
+- an HTTPS page may not fetch plain `http://` from a private IP. That is *mixed content*:
+  the browser blocks it before the request leaves the tab. Only `localhost`, `127.0.0.1`
+  and `[::1]` are exempt.
+
+So a till on `https://` can scan a code for `http://192.168.1.92:9123` but cannot then
+reach that address. Supported topologies:
+
+| Print server | Panel served over | Works when |
+| --- | --- | --- |
+| On the **same machine** as the browser | HTTPS or HTTP | Use `http://localhost:<port>`. |
+| On the LAN | Plain **HTTP** | The LAN address works directly, but the camera does not — type the address and token. |
+| Behind **HTTPS** with a certificate the terminal trusts | HTTPS | Any address works. |
+
+The package tells a blocked request from a silent network: `PosPrinterError.isBlocked` is
+true (and `isUnreachable` false), `verify()` returns `reason: 'blocked'`, and the bundled
+components explain the cause instead of blaming the network. After decoding, the scanner
+probes a candidate list — the code's `local` address, then `http://localhost:<port>`, then
+`http://127.0.0.1:<port>`, then the code's `url` — and stores the one that answered as the
+device's `browser_url`, leaving `base_url` as paired so other terminals keep working.
+
+```js
+import { PosPrinterClient, addressesFor } from '/avonez-pos-printer/avonez-pos-printer.js';
+
+const client = await PosPrinterClient.connectFirstReachable(
+    addressesFor(device.url, { preferred: device.browser_url }),
+    device.token,
+);
+```
+
+`PrinterDevice::browserUrls()` returns the same ordered list on the PHP side.
+
 You can also pair without the component:
 
 ```php
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Facades\AvonezPosPrinterClient;
 
-$device = AvonezPosPrinterClient::register($scannedPayload, name: 'Front counter');
+$device = AvonezPosPrinterClient::register($scannedPayload, name: 'Front counter', browserUrl: 'http://localhost:9123');
 ```
 
 ## Choosing what prints where
@@ -198,6 +238,8 @@ php artisan vendor:publish --tag="avonez-laravel-pos-printer-client-assets"
 | `printers()` | The enabled printers. |
 | `print(file, opts)` / `preview(file, opts)` | Print or render a PDF or image. |
 | `job(id)` | A recorded job and its outcome. |
+| `PosPrinterClient.connectFirstReachable(urls, token)` | A client bound to the first address whose `/api/health` answers. |
+| `addressesFor(baseUrl, opts)` / `isMixedContentBlocked(url)` | Candidate addresses, and whether the browser would block one. |
 | `templates()` / `template(key)` | The layouts and the attributes each accepts. |
 | `templatePrint(key, attributes, opts)` | Draw a layout and print it. |
 | `templatePrintForRole(role, key, attributes)` | The same, on whichever printer holds a role. |
@@ -206,10 +248,15 @@ php artisan vendor:publish --tag="avonez-laravel-pos-printer-client-assets"
 | `templateReceipt(key, attributes, opts)` | The layout as plain text. |
 | `printTemplateInBrowser(key, attributes)` | Open the browser's own print dialog. |
 
+`PosPrinterClient.fromDevice()` also records each `print()` and `templatePrint()` outcome
+through the [job log](#job-history) (pass `logJobs: false` to opt out).
+
 ## Printing from the server
 
 Only where the application shares the printers' network. Elsewhere this raises
-`PrinterUnreachable`, whose message says so.
+`PrinterUnreachable`, whose message says so. In a setup where PHP cannot route to the print
+server — a container, a hosted app — the browser is the only client, and the PHP API is for
+pairing and bookkeeping only.
 
 ```php
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Facades\AvonezPosPrinterClient;
@@ -227,6 +274,28 @@ $printer->templatePdf('a4/estimate', [...]);       // raw PDF bytes
 $printer->templateReceipt('pos/kot', [...])->text;
 $printer->print($uploadedFile, printer: 'Receipt', copies: 2);
 ```
+
+### Layouts and their attributes
+
+The print server rejects an attribute a layout never declared with a **422**, and
+**silently fills any attribute you omit with the layout's own demo value**. A real receipt
+reading "ACME Store, 123 Example Street" therefore means an attribute was dropped, not that
+the application is misconfigured.
+
+```php
+$definition = AvonezPosPrinterClient::template('pos/receipt');   // cached per print server
+
+$definition->attributeNames();          // ['heading', 'items', ...]
+$definition->requiredAttributeNames();  // only what the server declares required
+$definition->itemKeys();                // keys of one line item
+$definition->validate($attributes);     // undeclared keys; [] when acceptable
+```
+
+`templatePrint()`, `templateImage()`, `templateReceipt()` and `templatePdf()` check the
+payload against the cached definition and throw a `PrinterRequestFailed` naming the
+offending keys *before* anything is sent. A cached definition is re-read once before it
+refuses, in case the server was upgraded. Tune it in the `templates` config section
+(`cache_ttl`, `validate`).
 
 Responses come back as typed objects — `HealthStatus`, `PrinterInfo`, `PrintJob`,
 `PreviewResult`, `ReceiptResult`, `TemplateDefinition`, `PageSize` — and failures as
@@ -252,7 +321,13 @@ POST /avonez-pos-printer/devices            # pair from a scanned payload
 POST /avonez-pos-printer/devices/{device}/sync
 ```
 
-It is guarded by `['web', 'auth']` by default and scoped to the current owner. **Because
+```
+GET  /avonez-pos-printer/devices/{device}/jobs   # newest first, up to 100
+POST /avonez-pos-printer/devices/{device}/jobs   # record the outcome of a print
+```
+
+**This endpoint hands out bearer tokens for printers.** Keep it behind the right
+authorisation, and off pages that do not print. It is guarded by `['web', 'auth']` by default and scoped to the current owner. **Because
 the response contains print server tokens, require more than being logged in** where that
 matters — add a `can:` entry to the middleware, or name an ability:
 
@@ -264,6 +339,22 @@ matters — add a `can:` entry to the middleware, or name an ability:
 ```
 
 Tokens are encrypted at rest with your application key.
+
+### Job history
+
+The print server can only describe a job whose id you already hold (`GET /api/jobs/{id}`),
+so the package keeps its own record in `avonez_pos_printer_jobs`: device, printer, layout,
+role, status, the server's job id, any error, the operator and the time.
+
+```php
+$device->jobs;                                   // newest first
+$device->recordJob(['template' => 'pos/kot', 'status' => 'printed']);
+```
+
+The browser submits jobs in this kind of integration, so `fromDevice()` clients POST each
+outcome to `devices/{device}/jobs`; server-side `printTemplateFor()` records its own. Run
+`php artisan migrate` after upgrading — two migrations add `browser_url` to devices and the
+jobs table.
 
 ## Configuration
 

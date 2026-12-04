@@ -214,7 +214,7 @@ it('returns raw pdf bytes for a template', function () {
 
     expect($pdf)->toStartWith('%PDF-1.7');
 
-    Http::assertSent(fn (Request $request): bool => $request['attributes'] === ['document_number' => 'EST-1']);
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request['attributes'] === ['document_number' => 'EST-1']);
 });
 
 it('previews a template as images at a printer width', function () {
@@ -231,7 +231,7 @@ it('previews a template as images at a printer width', function () {
         ->and($preview->pageCount())->toBe(1)
         ->and($preview->page?->widthMm)->toBe(80.0);
 
-    Http::assertSent(fn (Request $request): bool => $request['width'] === 576 && $request['printer'] === 'Receipt');
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request['width'] === 576 && $request['printer'] === 'Receipt');
 });
 
 it('renders a template as text', function () {
@@ -262,7 +262,8 @@ it('prints a template with attributes, printer and copies', function () {
     expect($job->printed())->toBeTrue()
         ->and($job->id)->toBe(4);
 
-    Http::assertSent(fn (Request $request): bool => $request['attributes'] === ['sku' => 'E200L-BLU', 'gap_mm' => 2]
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST'
+        && $request['attributes'] === ['sku' => 'E200L-BLU', 'gap_mm' => 2]
         && $request['printer'] === '3'
         && $request['copies'] === 2);
 });

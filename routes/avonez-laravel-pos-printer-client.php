@@ -38,5 +38,11 @@ Route::prefix($prefix)->name($name)->group(function () use ($config): void {
         Route::post('devices/{device}/sync', [PrinterDeviceController::class, 'sync'])
             ->whereNumber('device')
             ->name('devices.sync');
+        Route::get('devices/{device}/jobs', [PrinterDeviceController::class, 'jobs'])
+            ->whereNumber('device')
+            ->name('devices.jobs.index');
+        Route::post('devices/{device}/jobs', [PrinterDeviceController::class, 'recordJob'])
+            ->whereNumber('device')
+            ->name('devices.jobs.store');
     });
 });

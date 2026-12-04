@@ -16,12 +16,18 @@
             this.results[device.id] = { state: 'checking', message: 'Checking…' };
 
             try {
-                const client = new window.AvonezPosPrinter.PosPrinterClient({ url: device.url, token: device.token });
+                const { PosPrinterClient, addressesFor } = window.AvonezPosPrinter;
+                const client = await PosPrinterClient.connectFirstReachable(
+                    addressesFor(device.url, { preferred: device.browser_url }),
+                    device.token,
+                );
                 const result = await client.verify();
 
                 if (result.ok) {
-                    this.results[device.id] = { state: 'ok', message: `Online, ${result.printers.length} printer(s).` };
+                    this.results[device.id] = { state: 'ok', message: `Online at ${client.url}, ${result.printers.length} printer(s).` };
                     await $wire.syncPrinters(device.id, result.printers);
+                } else if (result.reason === 'blocked') {
+                    this.results[device.id] = { state: 'error', message: result.message };
                 } else if (result.reason === 'token') {
                     this.results[device.id] = { state: 'error', message: 'The token was refused. Pair this server again.' };
                 } else {
@@ -37,7 +43,12 @@
             this.busy = device.id;
 
             try {
-                const client = new window.AvonezPosPrinter.PosPrinterClient({ url: device.url, token: device.token });
+                const { PosPrinterClient, addressesFor } = window.AvonezPosPrinter;
+                const reachable = await PosPrinterClient.connectFirstReachable(
+                    addressesFor(device.url, { preferred: device.browser_url }),
+                    device.token,
+                );
+                const client = PosPrinterClient.fromDevice({ ...device, url: reachable.url });
                 const job = await client.templatePrint('pos/kot', { heading: 'TEST PRINT' }, { printer: String(printer) });
 
                 this.results[device.id] = {
@@ -83,6 +94,9 @@
                 <header>
                     <strong>{{ $device->name }}</strong>
                     <code>{{ $device->base_url }}</code>
+                    @if ($device->browser_url)
+                        <small>(this terminal uses <code>{{ $device->browser_url }}</code>)</small>
+                    @endif
 
                     @unless ($device->is_active)
                         <em>switched off</em>
@@ -125,6 +139,12 @@
                     <button type="button" x-on:click="check(device)" x-bind:disabled="busy === device.id">
                         Check &amp; refresh printers
                     </button>
+
+                    <label>
+                        <span>Address this terminal's browser uses <small>(blank to work it out)</small></span>
+                        <input type="text" placeholder="http://localhost:9123" value="{{ $device->browser_url }}"
+                               x-on:change="$wire.setBrowserUrl({{ $device->id }}, $event.target.value)">
+                    </label>
 
                     <button type="button" wire:click="toggleActive({{ $device->id }})">
                         {{ $device->is_active ? 'Switch off' : 'Switch on' }}

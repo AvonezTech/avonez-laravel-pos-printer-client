@@ -17,6 +17,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use SensitiveParameter;
 
@@ -194,12 +195,44 @@ class PrinterConnection
     }
 
     /**
+     * One layout's definition, cached per print server for the configured TTL.
+     *
+     * The cache key holds the server's address and the template, never the token.
+     */
+    public function cachedTemplate(string $key, bool $refresh = false): TemplateDefinition
+    {
+        $ttl = (int) config('avonez-laravel-pos-printer-client.templates.cache_ttl', 3600);
+
+        if ($ttl <= 0) {
+            return $this->template($key);
+        }
+
+        $cacheKey = 'avonez-pos-printer:template:'.hash('sha256', $this->baseUrl.'|'.$this->apiPrefix).':'.$key;
+
+        if (! $refresh) {
+            $cached = Cache::get($cacheKey);
+
+            if (is_array($cached)) {
+                return TemplateDefinition::fromArray($cached);
+            }
+        }
+
+        $definition = $this->template($key);
+
+        Cache::put($cacheKey, $definition->toArray(), $ttl);
+
+        return $definition;
+    }
+
+    /**
      * A layout as raw PDF bytes, drawn on the paper the template declares.
      *
      * @param  array<string, mixed>  $attributes
      */
     public function templatePdf(string $key, array $attributes = []): string
     {
+        $this->guardAttributes($key, $attributes);
+
         $response = $this->send(
             fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/pdf'), ['attributes' => $attributes]),
             sprintf('Rendering template "%s" as PDF', $key),
@@ -219,6 +252,8 @@ class PrinterConnection
      */
     public function templateImage(string $key, array $attributes = [], ?string $printer = null, ?int $width = null): PreviewResult
     {
+        $this->guardAttributes($key, $attributes);
+
         $response = $this->send(
             fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/image'), array_filter([
                 'attributes' => $attributes,
@@ -239,6 +274,8 @@ class PrinterConnection
      */
     public function templateReceipt(string $key, array $attributes = [], ?string $printer = null, ?int $columns = null): ReceiptResult
     {
+        $this->guardAttributes($key, $attributes);
+
         $response = $this->send(
             fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/receipt'), array_filter([
                 'attributes' => $attributes,
@@ -266,6 +303,8 @@ class PrinterConnection
         PrinterType|string|null $type = null,
         int $copies = 1,
     ): PrintJob {
+        $this->guardAttributes($key, $attributes);
+
         $response = $this->send(
             fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/print'), array_filter([
                 'attributes' => $attributes,
@@ -277,6 +316,47 @@ class PrinterConnection
         );
 
         return PrintJob::fromArray($this->payload($response));
+    }
+
+    /**
+     * Refuse undeclared attributes here rather than as a 422 from the far end.
+     *
+     * Only a definition that was read can judge: if the server cannot describe
+     * the template (unknown key, say), the real request reports that itself.
+     *
+     * @param  array<string, mixed>  $attributes
+     *
+     * @throws PrinterRequestFailed
+     */
+    protected function guardAttributes(string $key, array $attributes): void
+    {
+        if ($attributes === [] || ! config('avonez-laravel-pos-printer-client.templates.validate', true)) {
+            return;
+        }
+
+        try {
+            $definition = $this->cachedTemplate($key);
+        } catch (PrinterRequestFailed) {
+            return;
+        }
+
+        /** A reply that does not describe the template cannot be used to judge a payload. */
+        if ($definition->key === '' || $definition->validate($attributes) === []) {
+            return;
+        }
+
+        /** A cached definition may predate a server upgrade, so look once more before refusing. */
+        try {
+            $definition = $this->cachedTemplate($key, refresh: true);
+        } catch (PrinterRequestFailed) {
+            return;
+        }
+
+        $undeclared = $definition->validate($attributes);
+
+        if ($definition->key !== '' && $undeclared !== []) {
+            throw PrinterRequestFailed::undeclaredAttributes($key, $undeclared, $definition->attributeNames());
+        }
     }
 
     /** The pending request, for a call this class does not wrap. */

@@ -47,9 +47,12 @@ class ScanPrinter extends Component
     /**
      * Store a scanned pairing code and the printers the browser read from it.
      *
+     * $browserUrl is the address that answered in the browser, when it was not
+     * the one in the code.
+     *
      * @param  array<int, array<string, mixed>>  $printers
      */
-    public function pair(string $payload, array $printers = []): void
+    public function pair(string $payload, array $printers = [], ?string $browserUrl = null): void
     {
         $this->error = '';
         $this->status = '';
@@ -87,6 +90,7 @@ class ScanPrinter extends Component
                 code: $code,
                 name: $this->name === '' ? null : $this->name,
                 printers: $printers,
+                browserUrl: $this->usableUrl($browserUrl),
             );
         } catch (OwnerNotResolvable $e) {
             $this->error = $e->getMessage();
@@ -104,6 +108,19 @@ class ScanPrinter extends Component
         );
 
         $this->dispatch('avonez-printer-paired', deviceId: $this->pairedDeviceId);
+    }
+
+    protected function usableUrl(?string $url): ?string
+    {
+        if ($url === null || trim($url) === '') {
+            return null;
+        }
+
+        try {
+            return SetupCode::normalizeUrl($url);
+        } catch (InvalidSetupCode) {
+            return null;
+        }
     }
 
     public function render(): View

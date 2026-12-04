@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Http\Controllers;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\AvonezPosPrinterClient;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\JobStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\InvalidSetupCode;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterDevice;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterJob;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Support\SetupCode;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 
 /**
  * Hands a signed-in operator the print servers their owner has paired.
@@ -69,6 +72,7 @@ class PrinterDeviceController
         $data = $request->validate([
             'payload' => ['required', 'string', 'max:2048'],
             'name' => ['nullable', 'string', 'max:255'],
+            'browser_url' => ['nullable', 'string', 'max:255'],
             'printers' => ['sometimes', 'array', 'max:200'],
             'printers.*.id' => ['required', 'integer', 'min:1'],
             'printers.*.name' => ['required', 'string', 'max:255'],
@@ -83,6 +87,7 @@ class PrinterDeviceController
                 code: SetupCode::parse($data['payload']),
                 name: $data['name'] ?? null,
                 printers: $data['printers'] ?? null,
+                browserUrl: $this->usableUrl($data['browser_url'] ?? null),
             );
         } catch (InvalidSetupCode $e) {
             return response()->json(['message' => $e->getMessage()], 422);
@@ -123,6 +128,78 @@ class PrinterDeviceController
         $found->syncPrinters($data['printers']);
 
         return $this->private(response()->json($found->fresh(['printers', 'assignments.printer'])?->toBrowserPayload() ?? []));
+    }
+
+    /**
+     * The prints this operator's owner submitted to a device, newest first.
+     */
+    public function jobs(Request $request, int $device): JsonResponse
+    {
+        $this->authorizeRequest($request);
+
+        try {
+            $found = $this->printers->device($device);
+        } catch (OwnerNotResolvable $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        }
+
+        if (! $found instanceof PrinterDevice) {
+            return response()->json(['message' => 'That print server is not paired with this account.'], 404);
+        }
+
+        return $this->private(response()->json([
+            'jobs' => $found->jobs()->limit(100)->get()
+                ->map(static fn (PrinterJob $job): array => $job->toBrowserPayload())
+                ->values()
+                ->all(),
+        ]));
+    }
+
+    /**
+     * Record the outcome of a print the browser submitted, since the browser is
+     * the side that talks to the print server and the only one that knows it.
+     */
+    public function recordJob(Request $request, int $device): JsonResponse
+    {
+        $this->authorizeRequest($request);
+
+        $data = $request->validate([
+            'printer' => ['nullable', 'string', 'max:255'],
+            'template' => ['nullable', 'string', 'max:255'],
+            'role' => ['nullable', 'string', 'max:255'],
+            'status' => ['required', Rule::enum(JobStatus::class)],
+            'copies' => ['nullable', 'integer', 'min:1', 'max:99'],
+            'remote_id' => ['nullable', 'string', 'max:64'],
+            'error' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        try {
+            $found = $this->printers->device($device);
+        } catch (OwnerNotResolvable $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        }
+
+        if (! $found instanceof PrinterDevice) {
+            return response()->json(['message' => 'That print server is not paired with this account.'], 404);
+        }
+
+        $job = $found->recordJob([...$data, 'submitted_by' => $request->user()?->getAuthIdentifier()]);
+
+        return $this->private(response()->json($job->toBrowserPayload(), 201));
+    }
+
+    /** A malformed browser address is dropped rather than failing a pairing that otherwise worked. */
+    protected function usableUrl(mixed $url): ?string
+    {
+        if (! is_string($url) || trim($url) === '') {
+            return null;
+        }
+
+        try {
+            return SetupCode::normalizeUrl($url);
+        } catch (InvalidSetupCode) {
+            return null;
+        }
     }
 
     protected function authorizeRequest(Request $request): void

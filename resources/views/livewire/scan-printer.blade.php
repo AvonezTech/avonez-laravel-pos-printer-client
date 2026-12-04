@@ -96,6 +96,21 @@
             >
         </label>
 
+        <p class="avonez-pos-printer-scan__hint">
+            Or type the print server's address and token. A page served over HTTPS can only reach a plain-HTTP
+            print server through <code>http://localhost:&lt;port&gt;</code>, on the machine it runs on.
+        </p>
+
+        <label>
+            <span>Print server address</span>
+            <input type="text" x-model="manualUrl" placeholder="http://localhost:9123" autocomplete="off" spellcheck="false">
+        </label>
+
+        <label>
+            <span>Token</span>
+            <input type="password" x-model="manualToken" autocomplete="off" spellcheck="false">
+        </label>
+
         <button type="button" x-on:click="submitManual()" x-bind:disabled="busy">Connect</button>
     </details>
 
@@ -109,6 +124,7 @@
         .avonez-pos-printer-scan__actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
         .avonez-pos-printer-scan__status { color: #15803d; }
         .avonez-pos-printer-scan__error { color: #b91c1c; }
+        .avonez-pos-printer-scan__hint { color: #52525b; margin: 0; }
         .avonez-pos-printer-scan__manual { font-size: 0.875rem; display: grid; gap: 0.5rem; }
         [x-cloak] { display: none !important; }
     </style>

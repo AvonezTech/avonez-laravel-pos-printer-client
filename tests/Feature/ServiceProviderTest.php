@@ -108,7 +108,7 @@ it('offers the three migrations under the migrations tag', function () {
     $source = (string) array_key_first($paths);
 
     expect(reset($paths))->toBe(database_path('migrations'))
-        ->and(File::files($source))->toHaveCount(3);
+        ->and(File::files($source))->toHaveCount(5);
 });
 
 it('offers every resource under the umbrella tag', function () {

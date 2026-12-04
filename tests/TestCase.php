@@ -38,6 +38,7 @@ abstract class TestCase extends Orchestra
         /** The device token is encrypted at rest, so the test app needs a key. */
         $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
         $app['config']->set('database.default', 'testing');
+        $app['config']->set('cache.default', 'array');
 
         /**
          * SQLite ignores foreign keys unless asked, and the migrations lean on

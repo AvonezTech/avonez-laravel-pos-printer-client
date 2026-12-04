@@ -8,9 +8,12 @@ use AvonezPosPrinterClient\AvonezPosPrinterClient\Contracts\ResolvesPrinterOwner
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\TemplateDefinition;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\JobStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PosPrinterException;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterRequestFailed;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\Printer;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterAssignment;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterDevice;
@@ -243,6 +246,10 @@ class AvonezPosPrinterClient
      * The printer list is supplied by whoever could reach the server — normally
      * the browser that scanned the code — because this process usually cannot.
      *
+     * $browserUrl is the address this terminal's browser reached the server on,
+     * when it differs from the paired one; a `local` address in the pairing code
+     * is used when none is given. Re-pairing without either leaves a stored one.
+     *
      * @param  iterable<PrinterInfo|array<string, mixed>>|null  $printers
      */
     public function register(
@@ -251,6 +258,7 @@ class AvonezPosPrinterClient
         ?string $name = null,
         ?Model $owner = null,
         ?iterable $printers = null,
+        ?string $browserUrl = null,
     ): PrinterDevice {
         $code = $code instanceof SetupCode ? $code : SetupCode::parse($code);
         $owner ??= $this->owner();
@@ -263,6 +271,13 @@ class AvonezPosPrinterClient
         ]);
 
         $device->token = $code->token;
+
+        $browserUrl ??= $code->localUrl;
+
+        if ($browserUrl !== null && $browserUrl !== '') {
+            $device->browser_url = $browserUrl === $device->base_url ? null : $browserUrl;
+        }
+
         $device->is_active = true;
         $device->last_seen_at = now();
 
@@ -350,13 +365,52 @@ class AvonezPosPrinterClient
 
         $arguments = $assignment->printArguments();
 
-        return $assignment->device->connection()->templatePrint(
-            key: $template,
-            attributes: $attributes,
-            printer: $arguments['printer'],
-            type: $arguments['type'],
-            copies: $arguments['copies'],
-        );
+        try {
+            $job = $assignment->device->connection()->templatePrint(
+                key: $template,
+                attributes: $attributes,
+                printer: $arguments['printer'],
+                type: $arguments['type'],
+                copies: $arguments['copies'],
+            );
+        } catch (PrinterRequestFailed $e) {
+            $assignment->device->recordJob([
+                'printer' => $arguments['printer'],
+                'template' => $template,
+                'role' => $role,
+                'status' => JobStatus::FAILED,
+                'copies' => $arguments['copies'],
+                'error' => $e->getMessage(),
+                'submitted_by' => $this->operatorId(),
+            ]);
+
+            throw $e;
+        }
+
+        $assignment->device->recordPrintJob($job, $template, $role, $this->operatorId());
+
+        return $job;
+    }
+
+    /**
+     * One layout's definition: the attributes it declares, its item keys and
+     * its page. Cached per print server, since layouts change only when the
+     * server is upgraded.
+     *
+     * @throws PosPrinterException
+     */
+    public function template(string $key, ?PrinterDevice $device = null, bool $refresh = false): TemplateDefinition
+    {
+        $device ??= $this->defaultDevice();
+
+        return $this->for($device)->cachedTemplate($key, $refresh);
+    }
+
+    protected function operatorId(): ?string
+    {
+        $id = auth()->id();
+
+        return $id === null ? null : (string) $id;
     }
 
     /** The configured fallback server's health, as the README's first example. */

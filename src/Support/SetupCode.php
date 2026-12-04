@@ -13,6 +13,11 @@ use Stringable;
  *
  *     posprint://setup?url=http%3A%2F%2F192.168.1.92%3A9123&token=66JmhOEu...
  *
+ * It may also carry `local`, the address the print server's own machine should
+ * use for itself (http://localhost:9123), which a browser on a secure page needs
+ * because it cannot fetch a plain-HTTP LAN address. A malformed `local` is
+ * ignored rather than failing the pairing, since `url` still works.
+ *
  * A custom scheme so a scanning app can claim it, carrying the two things a
  * terminal cannot work out for itself: where the server is on this network, and
  * the token it must send. Parsing is strict because a half-read QR code should
@@ -30,6 +35,7 @@ final readonly class SetupCode implements Stringable
         public string $baseUrl,
         #[SensitiveParameter]
         public string $token,
+        public ?string $localUrl = null,
     ) {}
 
     /**
@@ -74,7 +80,9 @@ final readonly class SetupCode implements Stringable
         $url = trim($url);
         $token = trim($token);
 
-        return new self(self::normalizeUrl($url), $token);
+        $local = $parameters['local'] ?? null;
+
+        return new self(self::normalizeUrl($url), $token, is_string($local) ? self::tryNormalizeUrl($local) : null);
     }
 
     /** Parse without throwing, for callers that treat a bad scan as "keep scanning". */
@@ -90,6 +98,21 @@ final readonly class SetupCode implements Stringable
     public static function looksLikeSetupCode(string $payload): bool
     {
         return str_starts_with(mb_strtolower(trim($payload)), self::URI);
+    }
+
+    /** The name the JavaScript client uses for the same check. */
+    public static function looksLikeSetupPayload(string $payload): bool
+    {
+        return self::looksLikeSetupCode($payload);
+    }
+
+    private static function tryNormalizeUrl(string $url): ?string
+    {
+        try {
+            return self::normalizeUrl($url);
+        } catch (InvalidSetupCode) {
+            return null;
+        }
     }
 
     /**
@@ -126,15 +149,23 @@ final readonly class SetupCode implements Stringable
     /** Rebuild the payload, for generating a pairing code rather than reading one. */
     public function toUri(): string
     {
-        return self::URI.'?'.http_build_query(['url' => $this->baseUrl, 'token' => $this->token]);
+        return self::URI.'?'.http_build_query(array_filter([
+            'url' => $this->baseUrl,
+            'local' => $this->localUrl,
+            'token' => $this->token,
+        ], static fn (?string $value): bool => $value !== null));
     }
 
     /**
-     * @return array{url: string, token: string}
+     * @return array{url: string, token: string, local?: string}
      */
     public function toArray(): array
     {
-        return ['url' => $this->baseUrl, 'token' => $this->token];
+        return array_filter([
+            'url' => $this->baseUrl,
+            'token' => $this->token,
+            'local' => $this->localUrl,
+        ], static fn (?string $value): bool => $value !== null);
     }
 
     /** The token is deliberately left out, so logging a code cannot leak it. */

@@ -73,6 +73,14 @@ Or implement `Contracts\ResolvesPrinterOwner` and set
 Aliases use dots, not `::` — Livewire reads `::` as a component namespace. Camera scanning
 needs HTTPS or `localhost`; both components offer pasting the code by hand otherwise.
 
+An HTTPS page cannot fetch a plain-HTTP LAN print server (mixed content); only
+`localhost`, `127.0.0.1` and `[::1]` are exempt. The package reports this as
+`PosPrinterError.isBlocked` / `verify()` reason `blocked`, not as "unreachable". Use the
+print server's `http://localhost:<port>` on its own machine, or serve it over HTTPS. A device
+keeps that address apart from the paired one in `browser_url`, and
+`PosPrinterClient.connectFirstReachable(addressesFor(device.url, { preferred: device.browser_url }), device.token)`
+(or `$device->browserUrls()`) returns the candidates in the right order.
+
 To pair without the component:
 
 ```php
@@ -115,8 +123,14 @@ $printer->health()->ok;
 $printer->templatePdf('a4/estimate', ['document_number' => 'EST-1']);
 ```
 
-Ask the server for a layout's accepted attributes with `templates()` instead of guessing:
-it rejects an attribute it never declared with a 422.
+Ask for a layout's accepted attributes with `AvonezPosPrinterClient::template($key)`
+(cached per server) instead of guessing: the server rejects an undeclared attribute with a 422,
+so the package checks `$definition->validate($attributes)` and throws before sending. An
+attribute you omit is filled with the layout's demo value — "ACME Store, 123 Example Street"
+on a real receipt means an attribute was dropped.
+
+`fromDevice()` clients record each print to `PrinterDevice::jobs()` (table
+`avonez_pos_printer_jobs`); the print server itself offers no job list.
 
 ## Rules, References, and Templates
 
@@ -147,6 +161,7 @@ Read before executing:
 
 - do not document package internals here; keep the skill focused on adoption in Laravel apps
 - do not assume the printer service is always available at localhost
+- do not treat a failed fetch from an HTTPS page as a network fault before checking `isBlocked`
 - do not print server-side from a hosted request; the print server is LAN-only
 - do not expose `/avonez-pos-printer/devices` more widely than needed: the response carries
   print server tokens, so add `can:` middleware or the `routes.ability` config where being

@@ -91,6 +91,29 @@ return [
 
         'assignments' => 'avonez_pos_printer_assignments',
 
+        'jobs' => 'avonez_pos_printer_jobs',
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Template Definitions
+    |--------------------------------------------------------------------------
+    |
+    | Layout definitions change only when the print server is upgraded, so each
+    | one is cached per server for this many seconds (0 disables the cache).
+    | With validation on, a template call naming an attribute the layout never
+    | declared fails before the request is sent, instead of as a 422 from the
+    | print server.
+    |
+    */
+
+    'templates' => [
+
+        'cache_ttl' => (int) env('AVONEZ_POS_PRINTER_TEMPLATE_CACHE_TTL', 3600),
+
+        'validate' => (bool) env('AVONEZ_POS_PRINTER_VALIDATE_ATTRIBUTES', true),
+
     ],
 
     /*
