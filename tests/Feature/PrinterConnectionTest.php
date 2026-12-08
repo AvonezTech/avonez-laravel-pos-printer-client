@@ -208,6 +208,7 @@ it('keeps the slash in a template key as two path segments', function () {
 });
 
 it('returns raw pdf bytes for a template', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/a4/estimate/pdf' => Http::response('%PDF-1.7 fake', 200, ['Content-Type' => 'application/pdf'])]);
 
     $pdf = connection()->templatePdf('a4/estimate', ['document_number' => 'EST-1']);
@@ -218,6 +219,7 @@ it('returns raw pdf bytes for a template', function () {
 });
 
 it('previews a template as images at a printer width', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/pos/kot/image' => Http::response([
         'template' => 'pos/kot',
         'page' => ['width_mm' => 80, 'height_mm' => null, 'margin_mm' => 3],
@@ -235,6 +237,7 @@ it('previews a template as images at a printer width', function () {
 });
 
 it('renders a template as text', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/pos/kot/receipt' => Http::response([
         'template' => 'pos/kot', 'printer' => null, 'columns' => 48,
         'text' => "KITCHEN ORDER\nTable 4", 'lines' => ['KITCHEN ORDER', 'Table 4'],
@@ -248,6 +251,7 @@ it('renders a template as text', function () {
 });
 
 it('prints a template with attributes, printer and copies', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/label/inventory-w-70-h-30-mm/print' => Http::response([
         'id' => 4, 'status' => 'printed', 'file_name' => 'label-inventory-w-70-h-30-mm.pdf', 'copies' => 2,
     ])]);
@@ -269,6 +273,7 @@ it('prints a template with attributes, printer and copies', function () {
 });
 
 it('passes on the print server reason for an undeclared template attribute', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/pos/kot/print' => Http::response([
         'message' => 'The Kitchen Order Ticket (80mm) template does not have an attribute named "unknown".',
     ], 422)]);

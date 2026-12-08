@@ -8,7 +8,6 @@ use AvonezPosPrinterClient\AvonezPosPrinterClient\Livewire\PrinterDevices;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Livewire\ScanPrinter;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Models\PrinterDevice;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Tests\Fixtures\Branch;
-use Livewire\Exceptions\ComponentNotFoundException;
 use Livewire\Livewire;
 
 const SCAN = 'posprint://setup?url=http%3A%2F%2F192.168.1.92%3A9123&token=scanned-token';
@@ -22,25 +21,9 @@ function scannedPrinters(): array
     ];
 }
 
-/**
- * Whether an alias resolves to a component. Livewire::exists() would say the
- * same, but it only arrived in Livewire 4, and resolving the alias is the one
- * check that reads the registry on every version the package supports.
- */
-function livewireRegistered(string $alias): bool
-{
-    try {
-        Livewire::new($alias);
-
-        return true;
-    } catch (ComponentNotFoundException) {
-        return false;
-    }
-}
-
 it('registers both components under their configured aliases', function () {
-    expect(livewireRegistered('avonez-pos-printer.scan-printer'))->toBeTrue()
-        ->and(livewireRegistered('avonez-pos-printer.printer-devices'))->toBeTrue();
+    expect(Livewire::exists('avonez-pos-printer.scan-printer'))->toBeTrue()
+        ->and(Livewire::exists('avonez-pos-printer.printer-devices'))->toBeTrue();
 });
 
 it('renders the pairing screen', function () {
@@ -315,7 +298,7 @@ it('registers a component under an alias the application chooses', function () {
 
     (new AvonezPosPrinterClientServiceProvider($this->app))->boot();
 
-    expect(livewireRegistered('pos.connect-printer'))->toBeTrue();
+    expect(Livewire::exists('pos.connect-printer'))->toBeTrue();
 });
 
 it('registers nothing when the application turns the components off', function () {
@@ -324,5 +307,5 @@ it('registers nothing when the application turns the components off', function (
 
     (new AvonezPosPrinterClientServiceProvider($this->app))->boot();
 
-    expect(livewireRegistered('pos.disabled-scanner'))->toBeFalse();
+    expect(Livewire::exists('pos.disabled-scanner'))->toBeFalse();
 });

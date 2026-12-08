@@ -44,27 +44,11 @@ shapes the whole package:
 
 ## Installation
 
-The package requires PHP 8.3, 8.4 or 8.5, Laravel 12 or 13, and Livewire 3 or 4.
+The package requires PHP 8.4 or 8.5, Laravel 13, and Livewire 4.
 
 ```bash
 composer require avonez-tech/avonez-laravel-pos-printer-client
 ```
-
-If Composer answers `Could not find a matching version of package`, it is reading a
-repository that does not list this package yet. Point it at the source directly — add the
-repository to the application's `composer.json`:
-
-```json
-"repositories": [
-    {
-        "type": "vcs",
-        "url": "https://github.com/AvonezTech/avonez-laravel-pos-printer-client.git"
-    }
-]
-```
-
-then require the package as usual. Every tagged release resolves through that entry, so
-nothing else about the install changes.
 
 Publish and run the migrations:
 

@@ -170,6 +170,7 @@ it('keeps roles separate between owners', function () {
 
 it('prints a template on whichever printer holds the role', function () {
     $this->branch();
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
     Http::fake(['*/api/templates/pos/kot/print' => Http::response(['id' => 1, 'status' => 'printed'])]);
 
     $device = pairedDevice();
