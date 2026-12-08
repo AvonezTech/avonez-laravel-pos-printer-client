@@ -1,12 +1,13 @@
 # Release Notes
 
-## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.0...1.x)
+## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/Stable Release...HEAD)
+
+## [Stable Release](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.0...Stable Release) - 2026-12-08
 
 ### Changed
 
 - Raised the support floor to PHP 8.4, Laravel 13 and Livewire 4. Applications on
   PHP 8.3, Laravel 12 or Livewire 3 should stay on v1.0.2.
-
 
 ## [v1.0.0](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/...v1.0.0) - 2026-12-03
 
