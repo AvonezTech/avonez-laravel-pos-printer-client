@@ -289,6 +289,16 @@ export class PosPrinterClient {
     return this.#json('GET', '/printers');
   }
 
+  /**
+   * The label sheet formats configured on the server, for printing a grid of
+   * labels on a laser printer. Pass a format's id as media.label_format.
+   */
+  async labelFormats() {
+    const payload = await this.#json('GET', '/label-formats');
+
+    return payload?.formats ?? [];
+  }
+
   /** Health plus a token check, which is what pairing needs to confirm. */
   async verify() {
     const health = await this.health();
@@ -312,14 +322,6 @@ export class PosPrinterClient {
   }
 
   // -- Files ----------------------------------------------------------------
-
-  /**
-   * Render a PDF or image without printing it, to show an operator what will
-   * come out. Resolves with PNG data URIs, one per page.
-   */
-  preview(file, { printer = null, type = null } = {}) {
-    return this.#json('POST', '/preview', this.#fileBody(file, { printer, type }));
-  }
 
   /** Print a PDF or image. Resolves with the recorded job. */
   print(file, { printer = null, type = null, copies = 1 } = {}) {
@@ -361,28 +363,41 @@ export class PosPrinterClient {
     return this.#json('GET', this.#templatePath(key));
   }
 
-  /** A layout as a PDF Blob, ready for an <iframe>, a download or window.print(). */
-  templatePdf(key, attributes = {}) {
-    return this.#blob('POST', this.#templatePost(key, '/pdf'), { attributes });
+  /**
+   * A layout as a PDF Blob, ready for an <iframe>, a download or window.print().
+   *
+   * Nothing names a printer here, so the page is the layout's own default
+   * unless `media` overrides it.
+   */
+  templatePdf(key, attributes = {}, { media = null } = {}) {
+    return this.#blob('POST', this.#templatePost(key, '/pdf'), { attributes, ...this.#media(media) });
   }
 
   /**
-   * A layout as PNG data URIs. Naming a thermal printer renders the actual
-   * bitmap that printer would receive rather than a screen rendering.
+   * A layout as plain text — the server's legacy receipt form, for a text-mode
+   * printer or for a log. POS layouts only: a sheet or label layout is refused.
    */
-  templateImage(key, attributes = {}, { printer = null, width = null } = {}) {
-    return this.#json('POST', this.#templatePost(key, '/image'), this.#clean({ attributes, printer, width }));
+  templateReceipt(key, attributes = {}, { printer = null, columns = null, media = null } = {}) {
+    return this.#json('POST', this.#templatePost(key, '/receipt'), {
+      ...this.#clean({ attributes, printer, columns }),
+      ...this.#media(media),
+    });
   }
 
-  /** A layout as plain text, for a text-mode printer or for a log. */
-  templateReceipt(key, attributes = {}, { printer = null, columns = null } = {}) {
-    return this.#json('POST', this.#templatePost(key, '/receipt'), this.#clean({ attributes, printer, columns }));
-  }
-
-  /** Draw a layout and print it. Resolves with the recorded job. */
-  templatePrint(key, attributes = {}, { printer = null, type = null, copies = 1, role = null } = {}) {
+  /**
+   * Draw a layout and print it. Resolves with the recorded job.
+   *
+   * `media` overrides the paper for this job only — a 58mm roll in a printer
+   * otherwise loaded with 80mm, or `{ label_format, skip }` to carry on down a
+   * part-used sheet of labels.
+   */
+  templatePrint(key, attributes = {}, { printer = null, type = null, copies = 1, role = null, media = null } = {}) {
     return this.#logged(
-      () => this.#json('POST', this.#templatePost(key, '/print'), this.#clean({ attributes, printer, type, copies })),
+      () =>
+        this.#json('POST', this.#templatePost(key, '/print'), {
+          ...this.#clean({ attributes, printer, type, copies }),
+          ...this.#media(media),
+        }),
       { printer, copies, template: key, role },
     );
   }
@@ -391,7 +406,7 @@ export class PosPrinterClient {
    * Print a layout on whichever printer holds a role, using the assignment the
    * server stored. Pass the role entry from the devices endpoint.
    */
-  templatePrintForRole(role, key, attributes = {}) {
+  templatePrintForRole(role, key, attributes = {}, { media = null } = {}) {
     if (!role) {
       throw new PosPrinterError('No printer is assigned to that role yet.');
     }
@@ -401,12 +416,13 @@ export class PosPrinterClient {
       type: role.type ?? null,
       copies: role.copies ?? 1,
       role: role.role ?? null,
+      media,
     });
   }
 
   /** Open the browser's print dialog on a rendered layout. */
-  async printTemplateInBrowser(key, attributes = {}) {
-    const blob = await this.templatePdf(key, attributes);
+  async printTemplateInBrowser(key, attributes = {}, { media = null } = {}) {
+    const blob = await this.templatePdf(key, attributes, { media });
     const url = URL.createObjectURL(blob);
     const frame = document.createElement('iframe');
 
@@ -524,6 +540,22 @@ export class PosPrinterClient {
     return Object.fromEntries(
       Object.entries(values).filter(([, value]) => value !== null && value !== undefined && value !== ''),
     );
+  }
+
+  /**
+   * The media object for a request body, or nothing at all.
+   *
+   * An omitted key means "take it from the printer", so a null is dropped
+   * rather than sent: sending one would override the printer with nothing.
+   */
+  #media(media) {
+    if (!media) {
+      return {};
+    }
+
+    const values = this.#clean(media);
+
+    return Object.keys(values).length > 0 ? { media: values } : {};
   }
 
   async #send(method, path, body, { authenticated = true } = {}) {

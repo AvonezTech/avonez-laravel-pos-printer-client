@@ -2,10 +2,14 @@
 
 declare(strict_types=1);
 
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\TemplateDefinition;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\JobStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterConnection as ConnectionKind;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PosPrinterException;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterRequestFailed;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\PrinterUnreachable;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\PrinterConnection;
@@ -160,21 +164,6 @@ it('surfaces the print server reason and the recorded job when a print fails', f
     $this->fail('A failed print should raise PrinterRequestFailed.');
 });
 
-it('previews an uploaded file without printing it', function () {
-    Http::fake(['*/api/preview' => Http::response([
-        'printer' => ['id' => 1, 'name' => 'Receipt', 'type' => 'thermal_bill_printer', 'paper_width_mm' => 80],
-        'file_name' => 'receipt.png',
-        'pages' => ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'],
-    ])]);
-
-    $preview = connection()->preview(UploadedFile::fake()->image('receipt.png'));
-
-    expect($preview->pageCount())->toBe(2)
-        ->and($preview->firstPage())->toBe('data:image/png;base64,AAA')
-        ->and($preview->printer?->name)->toBe('Receipt')
-        ->and($preview->fileName)->toBe('receipt.png');
-});
-
 it('lists the templates the print server registers', function () {
     Http::fake(['*/api/templates' => Http::response(['templates' => [
         ['key' => 'pos/kot', 'label' => 'Kitchen Order Ticket (80mm)', 'stock' => 'continuous',
@@ -194,7 +183,7 @@ it('lists the templates the print server registers', function () {
         ->and($templates[0]->isReceipt())->toBeTrue()
         ->and($templates[0]->accepts('heading'))->toBeTrue()
         ->and($templates[0]->accepts('nope'))->toBeFalse()
-        ->and($templates[0]->attributeNames())->toBe(['heading', 'items'])
+        ->and($templates[0]->ownAttributeNames())->toBe(['heading', 'items'])
         ->and($templates[1]->page?->isRoll())->toBeFalse()
         ->and($templates[1]->page?->heightMm)->toBe(30.0);
 });
@@ -216,24 +205,6 @@ it('returns raw pdf bytes for a template', function () {
     expect($pdf)->toStartWith('%PDF-1.7');
 
     Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request['attributes'] === ['document_number' => 'EST-1']);
-});
-
-it('previews a template as images at a printer width', function () {
-    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
-    Http::fake(['*/api/templates/pos/kot/image' => Http::response([
-        'template' => 'pos/kot',
-        'page' => ['width_mm' => 80, 'height_mm' => null, 'margin_mm' => 3],
-        'printer' => ['id' => 1, 'name' => 'Receipt', 'type' => 'thermal_bill_printer', 'paper_width_mm' => 80],
-        'pages' => ['data:image/png;base64,AAA'],
-    ])]);
-
-    $preview = connection()->templateImage('pos/kot', ['heading' => 'KITCHEN'], printer: 'Receipt', width: 576);
-
-    expect($preview->template)->toBe('pos/kot')
-        ->and($preview->pageCount())->toBe(1)
-        ->and($preview->page?->widthMm)->toBe(80.0);
-
-    Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request['width'] === 576 && $request['printer'] === 'Receipt');
 });
 
 it('renders a template as text', function () {
@@ -336,4 +307,219 @@ it('asks the server for strict template validation when configured', function ()
     connection()->templatePrint('pos/kot', ['table' => 'T-04']);
 
     Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/templates/pos/kot/print?strict=1'));
+});
+
+it('reads the media a printer of each type reports', function () {
+    Http::fake(['*/api/printers' => Http::response([
+        ['id' => 1, 'name' => 'Counter', 'type' => 'pos', 'connection' => 'network', 'is_default' => true, 'paper_width_mm' => 80],
+        ['id' => 2, 'name' => 'Labels', 'type' => 'label', 'connection' => 'usb', 'is_default' => true, 'label_width_mm' => 70, 'label_height_mm' => 30],
+        ['id' => 3, 'name' => 'Office', 'type' => 'laser', 'connection' => 'usb', 'is_default' => true, 'page_size' => 'a4'],
+    ])]);
+
+    [$counter, $labels, $office] = connection()->printers();
+
+    expect($counter->type)->toBe(PrinterType::POS)
+        ->and($counter->isThermal())->toBeTrue()
+        ->and($counter->media()?->toArray())->toBe(['paper_width_mm' => 80])
+        ->and($labels->type)->toBe(PrinterType::LABEL)
+        ->and($labels->isLabel())->toBeTrue()
+        ->and($labels->media()?->toArray())->toBe(['label_width_mm' => 70.0, 'label_height_mm' => 30.0])
+        ->and($office->type)->toBe(PrinterType::LASER)
+        ->and($office->isDocument())->toBeTrue()
+        ->and($office->isThermal())->toBeFalse()
+        ->and($office->media()?->toArray())->toBe(['page_size' => 'a4']);
+});
+
+it('treats the older printer type spellings as the ones the server reports now', function () {
+    Http::fake(['*/api/printers' => Http::response([
+        ['id' => 1, 'name' => 'Receipt', 'type' => 'thermal_bill_printer'],
+        ['id' => 2, 'name' => 'Office', 'type' => 'inkjet_or_laser_printer'],
+    ])]);
+
+    [$receipt, $office] = connection()->printers();
+
+    expect($receipt->type?->canonical())->toBe(PrinterType::POS)
+        ->and($receipt->isThermal())->toBeTrue()
+        ->and($receipt->type?->isLegacy())->toBeTrue()
+        ->and($office->type?->canonical())->toBe(PrinterType::LASER)
+        ->and($office->isDocument())->toBeTrue();
+});
+
+it('lists the configured label sheet formats', function () {
+    Http::fake(['*/api/label-formats' => Http::response(['formats' => [[
+        'id' => 'oddy-24', 'name' => 'Oddy 24 labels (64 x 34 mm)', 'page_size' => 'a4',
+        'label_width_mm' => 64, 'label_height_mm' => 34, 'columns' => 3, 'rows' => 8,
+        'column_gap_mm' => 0, 'row_gap_mm' => 0, 'margin_left_mm' => 9, 'margin_top_mm' => 12.5,
+    ]]])]);
+
+    $formats = connection()->labelFormats();
+
+    expect($formats)->toHaveCount(1)
+        ->and($formats[0]->id)->toBe('oddy-24')
+        ->and($formats[0]->perSheet())->toBe(24)
+        ->and($formats[0]->sheetsFor(30))->toBe(2)
+        ->and($formats[0]->sheetsFor(20, skip: 10))->toBe(2)
+        ->and($formats[0]->marginTopMm)->toBe(12.5)
+        ->and($formats[0]->toMedia(4)->toArray())->toBe(['label_format' => 'oddy-24', 'skip' => 4]);
+
+    Http::assertSent(fn (Request $request): bool => $request->url() === 'http://192.168.1.92:9123/api/label-formats');
+});
+
+it('finds one label format by id and reports a missing one as null', function () {
+    Http::fake(['*/api/label-formats' => Http::response(['formats' => [
+        ['id' => 'oddy-24', 'name' => 'Oddy 24'],
+    ]])]);
+
+    expect(connection()->labelFormat('oddy-24')?->name)->toBe('Oddy 24')
+        ->and(connection()->labelFormat('nope'))->toBeNull();
+});
+
+it('sends media overrides with a template print', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+    Http::fake(['*/api/templates/pos/kot/print' => Http::response(['id' => 1, 'status' => 'printed'])]);
+
+    connection()->templatePrint('pos/kot', ['table' => 'T-04'], media: Media::roll(58));
+
+    Http::assertSent(fn (Request $request): bool => $request['media'] === ['paper_width_mm' => 58]);
+});
+
+it('carries a label run on down a part-used sheet', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+    Http::fake(['*/api/templates/a4/labels/print' => Http::response(['id' => 2, 'status' => 'printed'])]);
+
+    connection()->templatePrint(
+        'a4/labels',
+        ['items' => [['sku' => 'E200L', 'copies' => 3]]],
+        type: PrinterType::LASER,
+        media: Media::labelSheet('oddy-24', skip: 7),
+    );
+
+    Http::assertSent(fn (Request $request): bool => $request['type'] === 'laser'
+        && $request['media'] === ['label_format' => 'oddy-24', 'skip' => 7]);
+});
+
+it('leaves media off a request that overrides nothing', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+    Http::fake(['*' => Http::response(['id' => 1, 'status' => 'printed'])]);
+
+    connection()->templatePrint('pos/kot', ['table' => 'T-04'], media: new Media);
+
+    Http::assertSent(fn (Request $request): bool => ! array_key_exists('media', (array) $request->data()));
+});
+
+it('sends media with a pdf and a text receipt too', function () {
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+    Http::fake([
+        '*/api/templates/a4/invoice/pdf' => Http::response('%PDF-1.7', 200, ['Content-Type' => 'application/pdf']),
+        '*/api/templates/pos/kot/receipt' => Http::response(['template' => 'pos/kot', 'columns' => 32, 'text' => '', 'lines' => []]),
+    ]);
+
+    connection()->templatePdf('a4/invoice', [], media: Media::sheet('letter'));
+    connection()->templateReceipt('pos/kot', [], columns: 32, media: Media::roll(58));
+
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/pdf')
+        && $request['media'] === ['page_size' => 'letter']);
+
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/receipt')
+        && $request['columns'] === 32
+        && $request['media'] === ['paper_width_mm' => 58]);
+});
+
+it('refuses a paper size the print server does not drive, before the request leaves', function () {
+    Media::roll(65);
+})->throws(PosPrinterException::class, '65mm is not a roll width');
+
+it('refuses a sheet size the print server does not draw', function () {
+    Media::sheet('tabloid');
+})->throws(PosPrinterException::class, '"tabloid" is not a sheet size');
+
+it('refuses a label gap and a skip outside the range the server accepts', function () {
+    expect(fn () => Media::label(70, 30, gapMm: 80))->toThrow(PosPrinterException::class, 'between 0 and 50 mm')
+        ->and(fn () => Media::labelSheet('oddy-24', skip: 1000))->toThrow(PosPrinterException::class, 'between 0 and 999');
+});
+
+it('reads the template media, document and printer type the server reports', function () {
+    Http::fake(['*/api/templates' => Http::response(['templates' => [
+        ['key' => 'pos/kot', 'label' => 'Kitchen Order Ticket (80mm)', 'stock' => 'continuous',
+            'page' => ['width_mm' => 80, 'height_mm' => null, 'margin_mm' => 3],
+            'attributes' => ['heading' => 'KITCHEN ORDER'], 'required' => [],
+            'document' => 'kot', 'printer_type' => 'pos', 'media' => 'roll'],
+        ['key' => 'label/product', 'label' => 'Product label (label printer)', 'stock' => 'sheet',
+            'page' => ['width_mm' => 70, 'height_mm' => 30, 'margin_mm' => 1],
+            'attributes' => ['currency' => '₹', 'items' => []], 'required' => ['items'],
+            'item_keys' => ['product_name', 'sku', 'price'],
+            'document' => 'label', 'printer_type' => 'label', 'media' => 'label'],
+        ['key' => 'a4/labels', 'label' => 'Labels (A4 sheet)', 'stock' => 'sheet',
+            'page' => ['width_mm' => 210, 'height_mm' => 297, 'margin_mm' => 0],
+            'attributes' => ['items' => []], 'required' => ['items'],
+            'document' => 'label', 'printer_type' => 'laser', 'media' => 'sheet'],
+    ]])]);
+
+    [$kot, $label, $sheet] = connection()->templates();
+
+    expect($kot->mediaKind)->toBe('roll')
+        ->and($kot->printerType)->toBe(PrinterType::POS)
+        ->and($kot->isReceipt())->toBeTrue()
+        ->and($kot->needsLabelFormat())->toBeFalse()
+        ->and($label->document)->toBe('label')
+        ->and($label->isLabel())->toBeTrue()
+        ->and($label->itemKeys())->toBe(['product_name', 'sku', 'price'])
+        ->and($label->needsLabelFormat())->toBeFalse()
+        ->and($sheet->isDocument())->toBeTrue()
+        ->and($sheet->needsLabelFormat())->toBeTrue();
+});
+
+it('knows which printer a template can reach', function () {
+    $kot = TemplateDefinition::fromArray(['key' => 'pos/kot', 'label' => 'KOT', 'printer_type' => 'pos']);
+
+    expect($kot->reaches(PrinterType::POS))->toBeTrue()
+        ->and($kot->reaches(PrinterType::THERMAL_BILL_PRINTER))->toBeTrue()
+        ->and($kot->reaches(PrinterType::LABEL))->toBeFalse()
+        ->and($kot->reaches(new PrinterInfo(id: 1, name: 'Office', type: PrinterType::LASER)))->toBeFalse()
+        ->and($kot->reaches(null))->toBeTrue();
+
+    /** A server that names no printer type leaves the judgement to the server. */
+    expect(TemplateDefinition::fromArray(['key' => 'pos/kot', 'label' => 'KOT'])->reaches(PrinterType::LASER))->toBeTrue();
+});
+
+it('accepts the business details every template takes on top of its own attributes', function () {
+    $definition = TemplateDefinition::fromArray([
+        'key' => 'pos/invoice', 'label' => 'Invoice', 'attributes' => ['heading' => 'TAX INVOICE'],
+    ]);
+
+    expect($definition->accepts('business_name'))->toBeTrue()
+        ->and($definition->accepts('footer'))->toBeTrue()
+        ->and($definition->accepts('nope'))->toBeFalse()
+        ->and($definition->ownAttributeNames())->toBe(['heading'])
+        ->and($definition->attributeNames())->toContain('business_tax_id')
+        ->and($definition->validate(['business_name' => 'Avonez', 'tax_type' => 'gst']))->toBe([]);
+});
+
+it('does not refuse the shared business details locally before sending', function () {
+    Http::fake([
+        '*/api/templates/pos/kot' => Http::response(['key' => 'pos/kot', 'label' => 'KOT', 'attributes' => ['heading' => 'x']]),
+        '*/api/templates/pos/kot/print' => Http::response(['id' => 1, 'status' => 'printed']),
+    ]);
+
+    $job = connection()->templatePrint('pos/kot', ['heading' => 'KITCHEN', 'business_name' => 'Avonez', 'footer' => 'Thank you']);
+
+    expect($job->printed())->toBeTrue();
+});
+
+it('keeps the counts the job list reports', function () {
+    Http::fake(['*/api/jobs*' => Http::response([
+        'data' => [['id' => 9, 'status' => 'printed'], ['id' => 8, 'status' => 'failed']],
+        'meta' => ['page' => 2, 'per_page' => 2, 'total' => 7],
+    ])]);
+
+    $page = connection()->jobPage(['per_page' => 2, 'page' => 2]);
+
+    expect($page)->toHaveCount(2)
+        ->and($page->total)->toBe(7)
+        ->and($page->page)->toBe(2)
+        ->and($page->lastPage())->toBe(4)
+        ->and($page->hasMorePages())->toBeTrue()
+        ->and($page->nextPage())->toBe(3)
+        ->and($page->jobs->first()->id)->toBe(9)
+        ->and(collect($page)->pluck('id')->all())->toBe([9, 8]);
 });

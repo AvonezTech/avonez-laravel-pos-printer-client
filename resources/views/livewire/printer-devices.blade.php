@@ -39,7 +39,24 @@
                 this.busy = null;
             }
         },
-        async test(device, printer) {
+        /**
+         * A template reaches only the printer type holding its media, so the test
+         * page is chosen by type: sending pos/kot to a label printer is a 422.
+         * Attributes beyond a visible marker are left out, so the print server
+         * fills them from its own Settings.
+         */
+        testPage(type) {
+            if (type === 'label') {
+                return ['label/product', { items: [{ product_name: 'TEST PRINT', sku: 'TEST', copies: 1 }] }];
+            }
+
+            if (type === 'laser' || type === 'inkjet_or_laser_printer') {
+                return ['a4/invoice', {}];
+            }
+
+            return ['pos/kot', { heading: 'TEST PRINT' }];
+        },
+        async test(device, printer, type) {
             this.busy = device.id;
 
             try {
@@ -49,7 +66,8 @@
                     device.token,
                 );
                 const client = PosPrinterClient.fromDevice({ ...device, url: reachable.url });
-                const job = await client.templatePrint('pos/kot', { heading: 'TEST PRINT' }, { printer: String(printer) });
+                const [template, attributes] = this.testPage(type);
+                const job = await client.templatePrint(template, attributes, { printer: String(printer) });
 
                 this.results[device.id] = {
                     state: job.status === 'printed' ? 'ok' : 'error',
@@ -123,11 +141,17 @@
                             {{ $printer->name }}
                             <small>
                                 {{ $printer->type?->label() ?? 'unknown type' }}
+                                {{-- Which media a printer reports depends on its type: a roll width, a label size or a page size. --}}
                                 @if ($printer->paper_width_mm) · {{ $printer->paper_width_mm }}mm @endif
+                                @if ($printer->label_width_mm && $printer->label_height_mm)
+                                    · {{ rtrim(rtrim(number_format($printer->label_width_mm, 2), '0'), '.') }} ×
+                                    {{ rtrim(rtrim(number_format($printer->label_height_mm, 2), '0'), '.') }}mm
+                                @endif
+                                @if ($printer->page_size) · {{ strtoupper($printer->page_size) }} @endif
                                 @if ($printer->is_default) · default @endif
                             </small>
 
-                            <button type="button" x-on:click="test(device, {{ $printer->remote_id }})"
+                            <button type="button" x-on:click="test(device, {{ $printer->remote_id }}, @js($printer->type?->value))"
                                     x-bind:disabled="busy === device.id">
                                 Test print
                             </button>

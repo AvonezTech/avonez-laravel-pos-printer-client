@@ -103,12 +103,12 @@ it('offers the views under the views tag', function () {
         ->and(File::exists($source.'/livewire/printer-devices.blade.php'))->toBeTrue();
 });
 
-it('offers the three migrations under the migrations tag', function () {
+it('offers every migration under the migrations tag', function () {
     $paths = publishedBy('avonez-laravel-pos-printer-client-migrations');
     $source = (string) array_key_first($paths);
 
     expect(reset($paths))->toBe(database_path('migrations'))
-        ->and(File::files($source))->toHaveCount(5);
+        ->and(File::files($source))->toHaveCount(6);
 });
 
 it('offers every resource under the umbrella tag', function () {

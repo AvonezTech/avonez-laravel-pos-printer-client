@@ -4,21 +4,47 @@ declare(strict_types=1);
 
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Data;
 
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
+
 /**
  * A predefined layout the print server can draw, such as "pos/kot".
  *
  * $attributes holds the server's defaults, which double as the list of keys it
  * accepts: the server refuses an attribute it never declared, turning a
  * misspelled field into a 422 rather than a blank line on paper. An attribute
- * left out is not an error: the server draws the layout's own demo value, so a
- * receipt reading "ACME Store, 123 Example Street" means a value was dropped.
+ * left out is not an error: the server falls back to the default saved in its
+ * Settings, or to the layout's own demo value — so a receipt reading
+ * "ACME Store, 123 Example Street" means a value was dropped.
+ *
+ * On top of its own attributes every template also accepts the business details
+ * in DOCUMENT_ATTRIBUTES, which the server fills from Settings when they are
+ * omitted. They are not in $attributes, so accepts() allows them explicitly.
+ *
+ * $page is the layout's default only. The real page comes from the printer the
+ * job reaches, or from the Media sent with the job.
  */
 final readonly class TemplateDefinition
 {
     /**
+     * Accepted by every template on top of its own attributes, each falling
+     * back to the value saved in the print server's Settings.
+     */
+    public const array DOCUMENT_ATTRIBUTES = [
+        'business_name',
+        'business_phone',
+        'business_tax_id',
+        'tax_type',
+        'header',
+        'footer',
+    ];
+
+    /**
      * @param  array<string, mixed>  $attributes
      * @param  list<string>  $required  Attributes the server insists on; empty when it does not say.
      * @param  list<string>  $itemKeys  Keys of one row in the layout's line-item list.
+     * @param  string|null  $document  The kind of document drawn, e.g. "label" or "invoice".
+     * @param  PrinterType|null  $printerType  The only type of printer this layout reaches.
+     * @param  string|null  $mediaKind  The media it needs: "roll", "sheet" or "label".
      */
     public function __construct(
         public string $key,
@@ -28,6 +54,9 @@ final readonly class TemplateDefinition
         public array $attributes = [],
         public array $required = [],
         public array $itemKeys = [],
+        public ?string $document = null,
+        public ?PrinterType $printerType = null,
+        public ?string $mediaKind = null,
     ) {}
 
     /**
@@ -48,6 +77,9 @@ final readonly class TemplateDefinition
             itemKeys: array_key_exists('item_keys', $payload)
                 ? self::strings($payload['item_keys'])
                 : self::itemKeysFrom($attributes),
+            document: is_string($payload['document'] ?? null) ? $payload['document'] : null,
+            printerType: is_string($payload['printer_type'] ?? null) ? PrinterType::tryFrom($payload['printer_type']) : null,
+            mediaKind: is_string($payload['media'] ?? null) ? $payload['media'] : null,
         );
     }
 
@@ -80,19 +112,32 @@ final readonly class TemplateDefinition
     }
 
     /**
-     * The attribute names the server accepts for this template.
+     * The attribute names the server accepts for this template, the shared
+     * business details included.
      *
      * @return list<string>
      */
     public function attributeNames(): array
+    {
+        return array_values(array_unique([...array_keys($this->attributes), ...self::DOCUMENT_ATTRIBUTES]));
+    }
+
+    /**
+     * Only the attributes this layout declares as its own, without the shared
+     * business details — the fields a form for this template should show.
+     *
+     * @return list<string>
+     */
+    public function ownAttributeNames(): array
     {
         return array_keys($this->attributes);
     }
 
     /**
      * The attributes the server insists on. Empty when it does not say, because
-     * an omitted attribute falls back to the layout's demo value rather than
-     * failing — so "required" is only what the server declares.
+     * an omitted attribute falls back to a saved default rather than failing —
+     * so "required" is only what the server declares, and only matters when the
+     * call asks for strict validation.
      *
      * @return list<string>
      */
@@ -128,13 +173,59 @@ final readonly class TemplateDefinition
 
     public function accepts(string $attribute): bool
     {
-        return array_key_exists($attribute, $this->attributes);
+        return array_key_exists($attribute, $this->attributes)
+            || in_array($attribute, self::DOCUMENT_ATTRIBUTES, true);
     }
 
-    /** True for receipt and label layouts, which belong on roll paper. */
+    /** True for receipt layouts, which belong on a POS roll. */
     public function isReceipt(): bool
     {
-        return $this->page?->isRoll() ?? false;
+        return $this->mediaKind === 'roll' || ($this->mediaKind === null && ($this->page?->isRoll() ?? false));
+    }
+
+    /** True for label layouts, which print one label per row of "items". */
+    public function isLabel(): bool
+    {
+        return $this->mediaKind === 'label' || ($this->mediaKind === null && $this->group() === 'label');
+    }
+
+    /** True for sheet layouts, drawn for a page in a laser printer. */
+    public function isDocument(): bool
+    {
+        return $this->mediaKind === 'sheet' || ($this->mediaKind === null && $this->group() === 'a4');
+    }
+
+    /**
+     * True when the layout draws a grid of labels on a sheet, so the job needs
+     * a media.label_format naming which sheet it is printed on.
+     *
+     * Read from what the server reports — a label document on sheet media, or
+     * label_format named outright in "required" — rather than from the key, so
+     * a second sheet-label layout is covered too. The server has the final say:
+     * a job missing the format is refused with a message that names it.
+     */
+    public function needsLabelFormat(): bool
+    {
+        return ($this->document === 'label' && $this->mediaKind === 'sheet')
+            || in_array('label_format', $this->required, true);
+    }
+
+    /**
+     * Does this layout reach that printer? A template goes only to the type
+     * holding its media, so asking first beats a 422.
+     *
+     * Unknown when the server named no printer type, in which case this is
+     * true and the server decides.
+     */
+    public function reaches(PrinterType|PrinterInfo|null $printer): bool
+    {
+        $type = $printer instanceof PrinterInfo ? $printer->type : $printer;
+
+        if (! $this->printerType instanceof PrinterType || ! $type instanceof PrinterType) {
+            return true;
+        }
+
+        return $this->printerType->canonical() === $type->canonical();
     }
 
     /**
@@ -150,6 +241,9 @@ final readonly class TemplateDefinition
             'attributes' => $this->attributes,
             'required' => $this->required,
             'item_keys' => $this->itemKeys,
+            'document' => $this->document,
+            'printer_type' => $this->printerType?->value,
+            'media' => $this->mediaKind,
         ];
     }
 }

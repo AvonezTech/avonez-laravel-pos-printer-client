@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Http\Controllers;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\AvonezPosPrinterClient;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\JobStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\InvalidSetupCode;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
@@ -73,13 +74,8 @@ class PrinterDeviceController
             'payload' => ['required', 'string', 'max:2048'],
             'name' => ['nullable', 'string', 'max:255'],
             'browser_url' => ['nullable', 'string', 'max:255'],
+            ...PrinterInfo::rules(),
             'printers' => ['sometimes', 'array', 'max:200'],
-            'printers.*.id' => ['required', 'integer', 'min:1'],
-            'printers.*.name' => ['required', 'string', 'max:255'],
-            'printers.*.type' => ['nullable', 'string', 'max:64'],
-            'printers.*.connection' => ['nullable', 'string', 'max:64'],
-            'printers.*.paper_width_mm' => ['nullable', 'integer', 'min:1', 'max:2000'],
-            'printers.*.is_default' => ['nullable', 'boolean'],
         ]);
 
         try {
@@ -106,13 +102,8 @@ class PrinterDeviceController
         $this->authorizeRequest($request);
 
         $data = $request->validate([
+            ...PrinterInfo::rules(),
             'printers' => ['required', 'array', 'max:200'],
-            'printers.*.id' => ['required', 'integer', 'min:1'],
-            'printers.*.name' => ['required', 'string', 'max:255'],
-            'printers.*.type' => ['nullable', 'string', 'max:64'],
-            'printers.*.connection' => ['nullable', 'string', 'max:64'],
-            'printers.*.paper_width_mm' => ['nullable', 'integer', 'min:1', 'max:2000'],
-            'printers.*.is_default' => ['nullable', 'boolean'],
         ]);
 
         try {

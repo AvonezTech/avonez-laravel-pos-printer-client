@@ -177,7 +177,7 @@ it('describes a template by its declared attributes, required names and item key
         'required' => ['items'],
     ]);
 
-    expect($definition->attributeNames())->toBe(['heading', 'items'])
+    expect($definition->ownAttributeNames())->toBe(['heading', 'items'])
         ->and($definition->requiredAttributeNames())->toBe(['items'])
         ->and($definition->itemKeys())->toBe(['name', 'qty', 'price'])
         ->and($definition->validate(['heading' => 'x', 'paper' => 'a4', 'totals' => []]))->toBe(['paper', 'totals'])
@@ -249,7 +249,7 @@ it('offers the cached definition through the manager', function () {
 
     $manager = app(AvonezPosPrinterClient::class);
 
-    expect($manager->template('pos/kot', $device)->attributeNames())->toBe(['heading'])
+    expect($manager->template('pos/kot', $device)->ownAttributeNames())->toBe(['heading'])
         ->and($manager->template('pos/kot', $device)->label)->toBe('KOT');
 
     Http::assertSentCount(1);

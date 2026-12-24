@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
-use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PreviewResult;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\JobPage;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LabelFormat;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\ReceiptResult;
@@ -114,12 +116,63 @@ class PrinterConnection
     }
 
     /**
+     * The label sheet formats configured on the server, for printing a grid of
+     * labels on a laser printer.
+     *
+     * Pass one's id as Media::labelSheet(), or the format itself, when printing
+     * a sheet-label layout such as a4/labels.
+     *
+     * @return list<LabelFormat>
+     */
+    public function labelFormats(): array
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->url('/label-formats')),
+            'Listing label formats',
+        );
+
+        $payload = $this->payload($response);
+        $formats = is_array($payload['formats'] ?? null) ? $payload['formats'] : [];
+
+        /** @var list<LabelFormat> $definitions */
+        $definitions = array_values(array_map(
+            LabelFormat::fromArray(...),
+            array_filter($formats, is_array(...)),
+        ));
+
+        return $definitions;
+    }
+
+    /** One configured label sheet format, or null when the server has no such id. */
+    public function labelFormat(string $id): ?LabelFormat
+    {
+        foreach ($this->labelFormats() as $format) {
+            if ($format->id === $id) {
+                return $format;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The server's recorded jobs, newest first.
      *
      * @param  array{printer?: int|string, status?: string, since?: DateTimeInterface|string, page?: int, per_page?: int}  $filters
      * @return Collection<int, PrintJob>
      */
     public function jobs(array $filters = []): Collection
+    {
+        return $this->jobPage($filters)->jobs;
+    }
+
+    /**
+     * One page of the recorded jobs, with the totals the server reports — what
+     * a screen paging through a day's prints needs.
+     *
+     * @param  array{printer?: int|string, status?: string, since?: DateTimeInterface|string, page?: int, per_page?: int}  $filters
+     */
+    public function jobPage(array $filters = []): JobPage
     {
         $query = array_filter(Arr::only($filters, ['printer', 'status', 'since', 'page', 'per_page']), static fn (mixed $value): bool => $value !== null && $value !== '');
 
@@ -132,12 +185,7 @@ class PrinterConnection
             'Listing jobs',
         );
 
-        $rows = $this->payload($response)['data'] ?? [];
-
-        return collect(is_array($rows) ? $rows : [])
-            ->filter(static fn (mixed $row): bool => is_array($row))
-            ->map(static fn (array $row): PrintJob => PrintJob::fromArray($row))
-            ->values();
+        return JobPage::fromArray($this->payload($response));
     }
 
     /** One recorded job, including its status and any error. */
@@ -149,25 +197,6 @@ class PrinterConnection
         );
 
         return PrintJob::fromArray($this->payload($response));
-    }
-
-    /**
-     * Render an uploaded PDF or image without printing it.
-     *
-     * @param  UploadedFile|string  $file  An uploaded file, or a path on disk.
-     */
-    public function preview(UploadedFile|string $file, ?string $printer = null, PrinterType|string|null $type = null): PreviewResult
-    {
-        $response = $this->send(
-            fn (PendingRequest $request): Response => $this->attach($request, $file)
-                ->post($this->url('/preview'), array_filter([
-                    'printer' => $printer,
-                    'type' => $this->typeValue($type),
-                ], static fn (mixed $value): bool => $value !== null)),
-            'Previewing the file',
-        );
-
-        return PreviewResult::fromArray($this->payload($response));
     }
 
     /**
@@ -256,16 +285,23 @@ class PrinterConnection
     }
 
     /**
-     * A layout as raw PDF bytes, drawn on the paper the template declares.
+     * A layout as raw PDF bytes.
+     *
+     * Drawn on the layout's own default paper unless $media says otherwise:
+     * nothing names a printer here, so there is none to take the page from.
      *
      * @param  array<string, mixed>  $attributes
+     * @param  Media|null  $media  Paper for this job only.
      */
-    public function templatePdf(string $key, array $attributes = []): string
+    public function templatePdf(string $key, array $attributes = [], ?Media $media = null): string
     {
         $this->guardAttributes($key, $attributes);
 
         $response = $this->send(
-            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/pdf'), ['attributes' => $attributes]),
+            fn (PendingRequest $request): Response => $request->post(
+                $this->templateUrl($key, '/pdf'),
+                $this->body(['attributes' => $attributes, 'media' => $media]),
+            ),
             sprintf('Rendering template "%s" as PDF', $key),
         );
 
@@ -273,46 +309,31 @@ class PrinterConnection
     }
 
     /**
-     * A layout as one PNG data URI per page.
+     * A layout as plain text, the print server's legacy receipt form.
      *
-     * Naming a thermal printer renders its actual printable bitmap, in
-     * monochrome and at the width of the paper, rather than a screen rendering.
-     *
-     * @param  array<string, mixed>  $attributes
-     * @param  int|null  $width  Image width in pixels, 64 to 4096.
-     */
-    public function templateImage(string $key, array $attributes = [], ?string $printer = null, ?int $width = null): PreviewResult
-    {
-        $this->guardAttributes($key, $attributes);
-
-        $response = $this->send(
-            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/image'), array_filter([
-                'attributes' => $attributes,
-                'printer' => $printer,
-                'width' => $width,
-            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
-            sprintf('Previewing template "%s"', $key),
-        );
-
-        return PreviewResult::fromArray($this->payload($response));
-    }
-
-    /**
-     * A layout as plain text.
+     * Only POS layouts have one: a sheet or label layout is refused, because
+     * neither has a text form to send to a thermal printer.
      *
      * @param  array<string, mixed>  $attributes
      * @param  int|null  $columns  Characters per line, 24 to 96.
+     * @param  Media|null  $media  Paper for this job only.
      */
-    public function templateReceipt(string $key, array $attributes = [], ?string $printer = null, ?int $columns = null): ReceiptResult
-    {
+    public function templateReceipt(
+        string $key,
+        array $attributes = [],
+        ?string $printer = null,
+        ?int $columns = null,
+        ?Media $media = null,
+    ): ReceiptResult {
         $this->guardAttributes($key, $attributes);
 
         $response = $this->send(
-            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/receipt'), array_filter([
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/receipt'), $this->body([
                 'attributes' => $attributes,
                 'printer' => $printer,
                 'columns' => $columns,
-            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
+                'media' => $media,
+            ])),
             sprintf('Rendering template "%s" as text', $key),
         );
 
@@ -323,9 +344,11 @@ class PrinterConnection
      * Draw a layout and send it to a printer.
      *
      * @param  array<string, mixed>  $attributes  Only keys the template declares.
+     * @param  Media|null  $media  Paper for this job only, overriding the printer's.
      *
      * @throws PrinterRequestFailed for an unknown template, an undeclared
-     *                              attribute, or a printer that failed.
+     *                              attribute, a template that cannot reach the
+     *                              chosen printer, or a printer that failed.
      */
     public function templatePrint(
         string $key,
@@ -333,16 +356,18 @@ class PrinterConnection
         ?string $printer = null,
         PrinterType|string|null $type = null,
         int $copies = 1,
+        ?Media $media = null,
     ): PrintJob {
         $this->guardAttributes($key, $attributes);
 
         $response = $this->send(
-            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/print'), array_filter([
+            fn (PendingRequest $request): Response => $request->post($this->templateUrl($key, '/print'), $this->body([
                 'attributes' => $attributes,
                 'printer' => $printer,
                 'type' => $this->typeValue($type),
                 'copies' => $copies,
-            ], static fn (mixed $value): bool => $value !== null && $value !== [])),
+                'media' => $media,
+            ])),
             sprintf('Printing template "%s"', $key),
         );
 
@@ -469,6 +494,42 @@ class PrinterConnection
     protected function typeValue(PrinterType|string|null $type): ?string
     {
         return $type instanceof PrinterType ? $type->value : $type;
+    }
+
+    /**
+     * A JSON body with the optional keys the caller left out dropped, so an
+     * omitted media field keeps meaning "take it from the printer" rather than
+     * "override it with nothing".
+     *
+     * "attributes" is kept even when empty: it is what these endpoints are for,
+     * and an empty one asks for the layout's own defaults.
+     *
+     * @param  array<string, mixed>  $values
+     * @return array<string, mixed>
+     */
+    protected function body(array $values): array
+    {
+        $body = [];
+
+        foreach ($values as $key => $value) {
+            if ($value instanceof Media) {
+                $media = $value->toArray();
+
+                if ($media !== []) {
+                    $body[$key] = $media;
+                }
+
+                continue;
+            }
+
+            if ($value === null || $value === '' || ($value === [] && $key !== 'attributes')) {
+                continue;
+            }
+
+            $body[$key] = $value;
+        }
+
+        return $body;
     }
 
     /**

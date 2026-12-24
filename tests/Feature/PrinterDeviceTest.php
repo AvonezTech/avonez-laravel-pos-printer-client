@@ -255,3 +255,41 @@ it('drops a device printers and roles when it is unpaired', function () {
     expect(DB::table((string) config('avonez-laravel-pos-printer-client.tables.printers'))->count())->toBe(0)
         ->and(DB::table((string) config('avonez-laravel-pos-printer-client.tables.assignments'))->count())->toBe(0);
 });
+
+it('caches the media each printer type reports, not just a roll width', function () {
+    $this->branch();
+
+    $device = app(AvonezPosPrinterClient::class)->register(PAYLOAD, printers: [
+        ['id' => 1, 'name' => 'Counter', 'type' => 'pos', 'connection' => 'network', 'paper_width_mm' => 80, 'is_default' => true],
+        ['id' => 2, 'name' => 'Labels', 'type' => 'label', 'connection' => 'usb', 'label_width_mm' => 70, 'label_height_mm' => 30],
+        ['id' => 3, 'name' => 'Office', 'type' => 'laser', 'connection' => 'usb', 'page_size' => 'a4'],
+    ]);
+
+    $printers = $device->printers()->orderBy('remote_id')->get();
+
+    expect($printers[0]->paper_width_mm)->toBe(80)
+        ->and($printers[0]->media()?->toArray())->toBe(['paper_width_mm' => 80])
+        ->and($printers[1]->label_width_mm)->toBe(70.0)
+        ->and($printers[1]->label_height_mm)->toBe(30.0)
+        ->and($printers[1]->isLabel())->toBeTrue()
+        ->and($printers[1]->media()?->toArray())->toBe(['label_width_mm' => 70.0, 'label_height_mm' => 30.0])
+        ->and($printers[2]->page_size)->toBe('a4')
+        ->and($printers[2]->isDocument())->toBeTrue()
+        ->and($printers[2]->toBrowserPayload())->toHaveKey('page_size', 'a4');
+});
+
+it('finds printers by type whichever spelling they were synced under', function () {
+    $this->branch();
+
+    $device = app(AvonezPosPrinterClient::class)->register(PAYLOAD, printers: [
+        ['id' => 1, 'name' => 'Counter', 'type' => 'pos'],
+        ['id' => 2, 'name' => 'Old till', 'type' => 'thermal_bill_printer'],
+        ['id' => 3, 'name' => 'Labels', 'type' => 'label'],
+        ['id' => 4, 'name' => 'Office', 'type' => 'inkjet_or_laser_printer'],
+    ]);
+
+    expect($device->printers()->receipt()->pluck('name')->all())->toBe(['Counter', 'Old till'])
+        ->and($device->printers()->label()->pluck('name')->all())->toBe(['Labels'])
+        ->and($device->printers()->document()->pluck('name')->all())->toBe(['Office'])
+        ->and($device->printers()->thermal()->pluck('name')->all())->toBe(['Counter', 'Old till', 'Labels']);
+});

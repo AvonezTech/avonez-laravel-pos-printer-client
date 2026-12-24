@@ -23,7 +23,7 @@ shapes the whole package:
 ```
 ┌──────────────┐   pairing code, printers      ┌────────────────────┐
 │   Browser    │◀──────────────────────────────│   Print server     │
-│ (POS till)   │──── print / preview ─────────▶│  192.168.1.92:9123 │
+│ (POS till)   │──── print / render PDF ──────▶│  192.168.1.92:9123 │
 └──────┬───────┘        (LAN only)             └────────────────────┘
        │
        │ store what it found · read back url + token
@@ -191,10 +191,17 @@ AvonezPosPrinterClient::assign('kot', $device, $printer, copies: 2);
 
 // Or any printer of a type, letting the print server pick — so the role keeps
 // working after the hardware behind it is swapped.
-AvonezPosPrinterClient::assign('receipt', $device, type: PrinterType::THERMAL_BILL_PRINTER);
+AvonezPosPrinterClient::assign('receipt', $device, type: PrinterType::POS);
+AvonezPosPrinterClient::assign('label', $device, type: PrinterType::LABEL);
 
 AvonezPosPrinterClient::assignment('kot')?->printer?->name;
 ```
+
+The types are `PrinterType::POS`, `LASER` and `LABEL`. The print server's older spellings,
+`thermal_bill_printer` and `inkjet_or_laser_printer`, are still cases and still accepted on
+a request: `canonical()` maps one onto the name the server reports today, so a printer
+paired before the rename keeps matching. Model scopes — `receipt()`, `label()`,
+`document()`, `thermal()` — match every spelling of their type.
 
 ## Printing from the browser
 
@@ -212,9 +219,12 @@ await printer.templatePrintForRole(devices[0].roles.kot, 'pos/kot', {
     items: [{ name: 'Paneer Tikka', quantity: 2, notes: 'Less spicy' }],
 });
 
-// Show the operator what will come out, before anything is sent.
-const { pages } = await printer.templateImage('pos/kot', { table: 'T-04' });
-document.querySelector('img').src = pages[0];
+// A sheet of labels, carrying on past the ones already peeled off this sheet.
+const [format] = await printer.labelFormats();
+
+await printer.templatePrint('a4/labels', {
+    items: [{ product_name: 'Cotton T-shirt', sku: 'E200L-BLU', price: 499, copies: 3 }],
+}, { media: { label_format: format.id, skip: 7 } });
 
 // A file the user picked.
 const job = await printer.print(file, { printer: 'Receipt', copies: 2 });
@@ -238,17 +248,20 @@ php artisan vendor:publish --tag="avonez-laravel-pos-printer-client-assets"
 | `health()` | Is the server up? Never throws; "no" is the answer. |
 | `verify()` | Health plus a token check, as pairing needs. |
 | `printers()` | The enabled printers. |
-| `print(file, opts)` / `preview(file, opts)` | Print or render a PDF or image. |
-| `job(id)` | A recorded job and its outcome. |
+| `print(file, opts)` | Print a PDF or image. |
+| `job(id)` / `jobs(filters)` | A recorded job, or a page of them with its counts. |
+| `labelFormats()` | The label sheet formats configured on the server. |
 | `PosPrinterClient.connectFirstReachable(urls, token)` | A client bound to the first address whose `/api/health` answers. |
 | `addressesFor(baseUrl, opts)` / `isMixedContentBlocked(url)` | Candidate addresses, and whether the browser would block one. |
 | `templates()` / `template(key)` | The layouts and the attributes each accepts. |
 | `templatePrint(key, attributes, opts)` | Draw a layout and print it. |
 | `templatePrintForRole(role, key, attributes)` | The same, on whichever printer holds a role. |
-| `templateImage(key, attributes, opts)` | PNG data URIs, for an on-screen preview. |
-| `templatePdf(key, attributes)` | A PDF `Blob`. |
-| `templateReceipt(key, attributes, opts)` | The layout as plain text. |
-| `printTemplateInBrowser(key, attributes)` | Open the browser's own print dialog. |
+| `templatePdf(key, attributes, opts)` | A PDF `Blob`. |
+| `templateReceipt(key, attributes, opts)` | The layout as plain text (POS layouts only). |
+| `printTemplateInBrowser(key, attributes, opts)` | Open the browser's own print dialog. |
+
+`templatePdf()`, `templateReceipt()`, `templatePrint()` and `templatePrintForRole()` each
+take a `media` option, which overrides the paper for that one job.
 
 `PosPrinterClient.fromDevice()` also records each `print()` and `templatePrint()` outcome
 through the [job log](#job-history) (pass `logJobs: false` to opt out).
@@ -272,10 +285,41 @@ $printer = AvonezPosPrinterClient::for($device);
 $printer->health()->ok;
 $printer->printers();                              // list<PrinterInfo>
 $printer->templates();                             // list<TemplateDefinition>
+$printer->labelFormats();                          // list<LabelFormat>
 $printer->templatePdf('a4/estimate', [...]);       // raw PDF bytes
-$printer->templateReceipt('pos/kot', [...])->text;
+$printer->templateReceipt('pos/kot', [...])->text; // POS layouts only
 $printer->print($uploadedFile, printer: 'Receipt', copies: 2);
+$printer->jobPage(['status' => 'failed'])->total;  // jobs, with the server's counts
 ```
+
+### Paper, per job
+
+A job is drawn on the paper of the printer it reaches, or on the layout's own default where
+no printer is named. `Media` overrides that for one job only — the case where a station
+differs, or where a run of labels starts part way down a sheet:
+
+```php
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
+
+// A 58mm roll in a kitchen printer the rest of the shop loads with 80mm.
+AvonezPosPrinterClient::printTemplateFor('kot', 'pos/kot', ['table' => 'T-04'], media: Media::roll(58));
+
+// Labels on a laser printer, starting on the first free label of a part-used sheet.
+$format = AvonezPosPrinterClient::labelFormats()[0];     // from GET /api/label-formats
+
+$printer->templatePrint('a4/labels', $attributes, media: $format->toMedia(skip: 7));
+
+Media::sheet('letter');                 // a page size for a laser document
+Media::label(70, 30, gapMm: 2);         // one label's own size, on a label printer
+$printer->printers()[0]->media();       // the paper that printer reports holding
+```
+
+A width or size the print server does not drive raises `PosPrinterException` before the
+request leaves, rather than coming back as a 422.
+
+A template reaches only the printer type that holds its media — `pos/*` a POS printer,
+`a4/*` a laser printer, `label/*` a label printer — which `TemplateDefinition::reaches()`
+will tell you before a job is sent.
 
 ### Layouts and their attributes
 
@@ -287,20 +331,27 @@ the application is misconfigured.
 ```php
 $definition = AvonezPosPrinterClient::template('pos/receipt');   // cached per print server
 
-$definition->attributeNames();          // ['heading', 'items', ...]
+$definition->attributeNames();          // everything accepted, business details included
+$definition->ownAttributeNames();       // only this layout's own: ['heading', 'items', ...]
 $definition->requiredAttributeNames();  // only what the server declares required
 $definition->itemKeys();                // keys of one line item
 $definition->validate($attributes);     // undeclared keys; [] when acceptable
+$definition->printerType;               // the only type of printer it reaches
+$definition->mediaKind;                 // 'roll', 'sheet' or 'label'
 ```
 
-`templatePrint()`, `templateImage()`, `templateReceipt()` and `templatePdf()` check the
+On top of its own attributes, **every layout also accepts `business_name`,
+`business_phone`, `business_tax_id`, `tax_type`, `header` and `footer`**. Omit one and the
+print server fills it from its own Settings; send one and yours wins.
+
+`templatePrint()`, `templateReceipt()` and `templatePdf()` check the
 payload against the cached definition and throw a `PrinterRequestFailed` naming the
 offending keys *before* anything is sent. A cached definition is re-read once before it
 refuses, in case the server was upgraded. Tune it in the `templates` config section
 (`cache_ttl`, `validate`).
 
 Responses come back as typed objects — `HealthStatus`, `PrinterInfo`, `PrintJob`,
-`PreviewResult`, `ReceiptResult`, `TemplateDefinition`, `PageSize` — and failures as
+`JobPage`, `ReceiptResult`, `TemplateDefinition`, `PageSize`, `LabelFormat`, `Media` — and failures as
 exceptions that keep the print server's own wording, which is written for an operator:
 
 | Exception | Means |

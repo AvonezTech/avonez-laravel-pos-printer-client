@@ -6,6 +6,8 @@ namespace AvonezPosPrinterClient\AvonezPosPrinterClient;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Contracts\ResolvesPrinterOwner;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LabelFormat;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\TemplateDefinition;
@@ -349,11 +351,19 @@ class AvonezPosPrinterClient
      * same thing through the published JavaScript client.
      *
      * @param  array<string, mixed>  $attributes
+     * @param  Media|null  $media  Paper for this job only, such as a 58mm roll
+     *                             in a printer otherwise loaded with 80mm, or
+     *                             the label sheet a run starts on.
      *
      * @throws PosPrinterException when the role has no printer assigned.
      */
-    public function printTemplateFor(string $role, string $template, array $attributes = [], ?Model $owner = null): PrintJob
-    {
+    public function printTemplateFor(
+        string $role,
+        string $template,
+        array $attributes = [],
+        ?Model $owner = null,
+        ?Media $media = null,
+    ): PrintJob {
         $assignment = $this->assignment($role, $owner);
 
         if (! $assignment instanceof PrinterAssignment) {
@@ -372,6 +382,7 @@ class AvonezPosPrinterClient
                 printer: $arguments['printer'],
                 type: $arguments['type'],
                 copies: $arguments['copies'],
+                media: $media,
             );
         } catch (PrinterRequestFailed $e) {
             $assignment->device->recordJob([
@@ -404,6 +415,20 @@ class AvonezPosPrinterClient
         $device ??= $this->defaultDevice();
 
         return $this->for($device)->cachedTemplate($key, $refresh);
+    }
+
+    /**
+     * The label sheet formats a print server has configured, for printing a
+     * grid of labels on a laser printer.
+     *
+     * Server-side, so it needs the print server's network; a browser reads the
+     * same list through the published JavaScript client.
+     *
+     * @return list<LabelFormat>
+     */
+    public function labelFormats(?PrinterDevice $device = null): array
+    {
+        return $this->for($device ?? $this->defaultDevice())->labelFormats();
     }
 
     protected function operatorId(): ?string

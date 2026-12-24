@@ -212,3 +212,24 @@ it('serves the browser client without a login, since it holds no secrets', funct
     expect($response->headers->get('Content-Type'))->toContain('javascript')
         ->and($response->streamedContent())->toContain('class PosPrinterClient');
 });
+
+it('keeps the label and page media a browser read, not just the roll width', function () {
+    /** @var Branch $branch */
+    $branch = Branch::query()->create(['name' => 'Main']);
+    $device = pairFor($branch);
+
+    $this->postJson(route('avonez-pos-printer.devices.sync', $device->id), [
+        'printers' => [
+            ['id' => 1, 'name' => 'Counter', 'type' => 'pos', 'paper_width_mm' => 80, 'is_default' => true],
+            ['id' => 2, 'name' => 'Labels', 'type' => 'label', 'label_width_mm' => 70, 'label_height_mm' => 30],
+            ['id' => 3, 'name' => 'Office', 'type' => 'laser', 'page_size' => 'a4'],
+        ],
+    ])->assertOk()->assertJsonCount(3, 'printers');
+
+    $printers = $device->fresh()?->printers()->orderBy('remote_id')->get();
+
+    expect($printers?->get(1)->label_width_mm)->toBe(70.0)
+        ->and($printers?->get(1)->label_height_mm)->toBe(30.0)
+        ->and($printers?->get(2)->page_size)->toBe('a4')
+        ->and($printers?->get(0)->paper_width_mm)->toBe(80);
+});

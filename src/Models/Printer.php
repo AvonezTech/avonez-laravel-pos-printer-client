@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Models;
 
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterConnection;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
@@ -27,6 +28,9 @@ use Illuminate\Support\Collection;
  * @property PrinterType|null $type
  * @property PrinterConnection|null $connection_type
  * @property int|null $paper_width_mm
+ * @property float|null $label_width_mm
+ * @property float|null $label_height_mm
+ * @property string|null $page_size
  * @property bool $is_default
  * @property bool $is_active
  * @property Carbon|null $created_at
@@ -53,6 +57,8 @@ class Printer extends Model
             'connection_type' => PrinterConnection::class,
             'remote_id' => 'integer',
             'paper_width_mm' => 'integer',
+            'label_width_mm' => 'float',
+            'label_height_mm' => 'float',
             'is_default' => 'boolean',
             'is_active' => 'boolean',
         ];
@@ -84,17 +90,71 @@ class Printer extends Model
     }
 
     /**
+     * Roll and label hardware, which prints a bitmap.
+     *
+     * Matches every spelling of the type, because the print server renamed
+     * these and a printer synced before the rename still reads back as
+     * "thermal_bill_printer".
+     *
      * @param  Builder<$this>  $query
      * @return Builder<$this>
      */
     public function scopeThermal(Builder $query): Builder
     {
-        return $query->where('type', PrinterType::THERMAL_BILL_PRINTER->value);
+        return $query->whereIn('type', PrinterType::valuesFor(PrinterType::POS, PrinterType::LABEL));
+    }
+
+    /**
+     * Receipt printers at a till, the only ones a pos/* layout reaches.
+     *
+     * @param  Builder<$this>  $query
+     * @return Builder<$this>
+     */
+    public function scopeReceipt(Builder $query): Builder
+    {
+        return $query->whereIn('type', PrinterType::valuesFor(PrinterType::POS));
+    }
+
+    /**
+     * Label hardware, the only printers a label/* layout reaches.
+     *
+     * @param  Builder<$this>  $query
+     * @return Builder<$this>
+     */
+    public function scopeLabel(Builder $query): Builder
+    {
+        return $query->whereIn('type', PrinterType::valuesFor(PrinterType::LABEL));
+    }
+
+    /**
+     * Sheet printers, the only ones an a4/* layout reaches.
+     *
+     * @param  Builder<$this>  $query
+     * @return Builder<$this>
+     */
+    public function scopeDocument(Builder $query): Builder
+    {
+        return $query->whereIn('type', PrinterType::valuesFor(PrinterType::LASER));
     }
 
     public function isThermal(): bool
     {
         return $this->type?->isThermal() ?? false;
+    }
+
+    public function isReceipt(): bool
+    {
+        return $this->type?->isReceipt() ?? false;
+    }
+
+    public function isLabel(): bool
+    {
+        return $this->type?->isLabel() ?? false;
+    }
+
+    public function isDocument(): bool
+    {
+        return $this->type?->isDocument() ?? false;
     }
 
     /**
@@ -117,7 +177,16 @@ class Printer extends Model
             connection: $this->connection_type,
             paperWidthMm: $this->paper_width_mm,
             isDefault: $this->is_default,
+            labelWidthMm: $this->label_width_mm,
+            labelHeightMm: $this->label_height_mm,
+            pageSize: $this->page_size,
         );
+    }
+
+    /** The paper this printer was last reported to hold, as a media override. */
+    public function media(): ?Media
+    {
+        return $this->toInfo()->media();
     }
 
     /**
@@ -132,6 +201,9 @@ class Printer extends Model
             'type' => $this->type?->value,
             'connection' => $this->connection_type?->value,
             'paper_width_mm' => $this->paper_width_mm,
+            'label_width_mm' => $this->label_width_mm,
+            'label_height_mm' => $this->label_height_mm,
+            'page_size' => $this->page_size,
             'is_default' => $this->is_default,
         ];
     }

@@ -9,7 +9,11 @@ namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Data;
  *
  * This is the print server's legacy text rendering, useful for a text-mode
  * printer or for logging what was sent. It is not the bitmap a thermal printer
- * receives: use the template image endpoint to preview that.
+ * receives, and the server no longer renders one to look at: to show an
+ * operator the job, render the layout as a PDF instead.
+ *
+ * Only POS layouts have a text form. A sheet or label layout is refused, with a
+ * message saying it is drawn for paper that has none.
  */
 final readonly class ReceiptResult
 {

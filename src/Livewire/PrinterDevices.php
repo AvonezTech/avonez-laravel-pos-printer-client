@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Livewire;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\AvonezPosPrinterClient;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\InvalidSetupCode;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
@@ -152,15 +153,7 @@ class PrinterDevices extends Component
             return;
         }
 
-        $validator = Validator::make(['printers' => $printers], [
-            'printers' => ['array', 'max:200'],
-            'printers.*.id' => ['required', 'integer', 'min:1'],
-            'printers.*.name' => ['required', 'string', 'max:255'],
-            'printers.*.type' => ['nullable', 'string', 'max:64'],
-            'printers.*.connection' => ['nullable', 'string', 'max:64'],
-            'printers.*.paper_width_mm' => ['nullable', 'integer', 'min:1', 'max:2000'],
-            'printers.*.is_default' => ['nullable', 'boolean'],
-        ]);
+        $validator = Validator::make(['printers' => $printers], PrinterInfo::rules());
 
         if ($validator->fails()) {
             $this->error = 'The printer list from that print server could not be read.';
@@ -295,7 +288,8 @@ class PrinterDevices extends Component
         return view('avonez-laravel-pos-printer-client::livewire.printer-devices', [
             'devices' => $this->devices(),
             'roles' => $this->roles(),
-            'printerTypes' => PrinterType::cases(),
+            /** Only the spellings the print server reports today; the older two still validate. */
+            'printerTypes' => PrinterType::current(),
             'scriptUrl' => route((string) config('avonez-laravel-pos-printer-client.routes.name_prefix', 'avonez-pos-printer.').'script'),
         ]);
     }

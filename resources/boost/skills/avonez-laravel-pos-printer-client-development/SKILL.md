@@ -90,9 +90,16 @@ AvonezPosPrinterClient::register($scannedPayload, name: 'Front counter');
 A role can name a printer, or a printer *type* and let the print server pick:
 
 ```php
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Enums\PrinterType;
+
 AvonezPosPrinterClient::assign('kot', $device, $printer, copies: 2);
-AvonezPosPrinterClient::assign('receipt', $device, type: 'thermal_bill_printer');
+AvonezPosPrinterClient::assign('receipt', $device, type: PrinterType::POS);
+AvonezPosPrinterClient::assign('label', $device, type: PrinterType::LABEL);
 ```
+
+Types are `PrinterType::POS`, `LASER` and `LABEL`. The server's older spellings
+(`thermal_bill_printer`, `inkjet_or_laser_printer`) still work; `canonical()` maps one onto
+the current name, so a printer paired before the rename keeps matching a role.
 
 ### 5. Print from the browser
 
@@ -108,10 +115,13 @@ const job = await printer.templatePrintForRole(devices[0].roles.kot, 'pos/kot', 
 });
 ```
 
-Other calls: `health()`, `verify()`, `printers()`, `print(file, opts)`,
-`preview(file, opts)`, `job(id)`, `templates()`, `template(key)`, `templatePrint()`,
-`templateImage()` (PNG data URIs for preview), `templatePdf()` (Blob),
-`templateReceipt()`, `printTemplateInBrowser()`.
+Other calls: `health()`, `verify()`, `printers()`, `print(file, opts)`, `job(id)`,
+`jobs(filters)`, `labelFormats()`, `templates()`, `template(key)`, `templatePrint()`,
+`templatePdf()` (Blob), `templateReceipt()` (plain text, POS layouts only),
+`printTemplateInBrowser()`.
+
+There is no preview endpoint: the server renders PDFs, not screen images. Show an operator
+a `templatePdf()` Blob in an `<iframe>`, or call `printTemplateInBrowser()`.
 
 ### 6. Print from the server only where the network allows
 
@@ -123,16 +133,43 @@ $printer->health()->ok;
 $printer->templatePdf('a4/estimate', ['document_number' => 'EST-1']);
 ```
 
+A job is drawn on the paper of the printer it reaches. `Data\Media` overrides that for one
+job — a 58mm roll in a printer the rest of the shop loads with 80mm, or a run of labels
+starting past the ones already peeled off a sheet:
+
+```php
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
+
+AvonezPosPrinterClient::printTemplateFor('kot', 'pos/kot', $attributes, media: Media::roll(58));
+
+$format = AvonezPosPrinterClient::labelFormats()[0];      // GET /api/label-formats
+$printer->templatePrint('a4/labels', $attributes, media: $format->toMedia(skip: 7));
+```
+
+`a4/labels` needs a `label_format`, since a sheet of labels is a grid the server has to be
+told about; the formats are configured in the print server app. A width the server does not
+drive raises `PosPrinterException` before the request leaves. A template reaches only the
+printer type holding its media (`pos/*` POS, `a4/*` laser, `label/*` label), which
+`TemplateDefinition::reaches($printer)` answers without a round trip.
+
 Ask for a layout's accepted attributes with `AvonezPosPrinterClient::template($key)`
 (cached per server) instead of guessing: the server rejects an undeclared attribute with a 422,
 so the package checks `$definition->validate($attributes)` and throws before sending. An
-attribute you omit is filled with the layout's demo value — "ACME Store, 123 Example Street"
-on a real receipt means an attribute was dropped.
+attribute you omit falls back to the default saved in the server's Settings, or to the
+layout's demo value — "ACME Store, 123 Example Street" on a real receipt means an attribute
+was dropped.
 
-`AvonezPosPrinterClient::for($device)->jobs([...])` / `client.jobs({...})` list the server's jobs; `templates.strict` (or `strict: true` in JS) makes the server refuse missing required attributes.
+Every layout also accepts `business_name`, `business_phone`, `business_tax_id`, `tax_type`,
+`header` and `footer` on top of its own attributes. Use `ownAttributeNames()` for the fields
+a form should show and `attributeNames()` for everything accepted.
 
-`fromDevice()` clients record each print to `PrinterDevice::jobs()` (table
-`avonez_pos_printer_jobs`); the print server itself offers no job list.
+`AvonezPosPrinterClient::for($device)->jobPage([...])` / `client.jobs({...})` list the
+server's own jobs with its counts; `templates.strict` (or `strict: true` in JS) makes the
+server refuse missing required attributes. Viewing, reprinting and retrying a saved document
+is app-only and not in the API.
+
+`fromDevice()` clients also record each print to `PrinterDevice::jobs()` (table
+`avonez_pos_printer_jobs`), which survives off-network where the server's own list does not.
 
 ## Rules, References, and Templates
 
@@ -145,8 +182,9 @@ Read before executing:
 - endpoints: `GET|POST /avonez-pos-printer/devices`,
   `GET /avonez-pos-printer/devices/{device}`,
   `POST /avonez-pos-printer/devices/{device}/sync`, guarded by `['web', 'auth']`
-- layouts: `pos/kot`, `pos/bot`, `pos/estimate`, `pos/purchase`, `a4/estimate`,
-  `a4/purchase`, `label/inventory-w-70-h-30-mm`
+- layouts: `pos/kot`, `pos/bot`, `pos/invoice`, `pos/estimate`, `pos/purchase`,
+  `a4/invoice`, `a4/estimate`, `a4/purchase`, `a4/labels`, `label/product` — read
+  `templates()` rather than hard-coding this list, which moves with the server
 - exceptions: `PrinterUnreachable`, `PrinterRequestFailed` (carries `status`, `payload`,
   `job()`), `InvalidSetupCode`, `OwnerNotResolvable`, all extending `PosPrinterException`
 
@@ -169,5 +207,9 @@ Read before executing:
   print server tokens, so add `can:` middleware or the `routes.ability` config where being
   logged in is not enough
 - do not hard-code printer names in POS code; assign a role and ask for the role
+- do not send a layout to the wrong printer type, or a `label/*` job without the label
+  size and an `a4/labels` job without a `label_format`
+- do not set a `media` field to null to mean "default": omit it, or the server is told to
+  override the printer with nothing
 - do not trust a browser-supplied printer list for anything but printer names; the token
   comes only from the pairing payload

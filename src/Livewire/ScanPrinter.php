@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AvonezPosPrinterClient\AvonezPosPrinterClient\Livewire;
 
 use AvonezPosPrinterClient\AvonezPosPrinterClient\AvonezPosPrinterClient;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\InvalidSetupCode;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Exceptions\OwnerNotResolvable;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Support\SetupCode;
@@ -69,13 +70,7 @@ class ScanPrinter extends Component
             ['printers' => $printers, 'name' => $this->name === '' ? null : $this->name],
             [
                 'name' => ['nullable', 'string', 'max:255'],
-                'printers' => ['array', 'max:200'],
-                'printers.*.id' => ['required', 'integer', 'min:1'],
-                'printers.*.name' => ['required', 'string', 'max:255'],
-                'printers.*.type' => ['nullable', 'string', 'max:64'],
-                'printers.*.connection' => ['nullable', 'string', 'max:64'],
-                'printers.*.paper_width_mm' => ['nullable', 'integer', 'min:1', 'max:2000'],
-                'printers.*.is_default' => ['nullable', 'boolean'],
+                ...PrinterInfo::rules(),
             ],
         );
 

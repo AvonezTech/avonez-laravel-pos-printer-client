@@ -14,6 +14,14 @@ application that can reach the print server at all.
 Five issues, most important first. Each one states the symptom, the cause, what
 the application had to build around it, and the change to make in the package.
 
+> **Status, 2026-12-24: all five have been acted on**, and each carries a
+> *Resolved* note below saying how. The symptom sections are kept as the record
+> of what was observed during the integration — they describe the package at
+> v1.0.0 and the print server as it was then, not either as it stands now. Where
+> a symptom no longer holds, the *Resolved* note says so. Read the README, the
+> bundled Boost skill and the print server's own `/docs` for current behaviour;
+> treat this file as history plus a to-do list that is now empty.
+
 ---
 
 ## 1. A mixed-content block is reported as "nothing answered" (critical)
@@ -112,6 +120,15 @@ belongs in the package.
    `/api/health` across them and resolves to a client bound to whichever
    answered. That one method is what every integration actually wants.
 
+### Resolved
+
+All three. `isMixedContentBlocked()`, `addressesFor()` and
+`PosPrinterClient.connectFirstReachable()` are exported from
+`public/avonez-pos-printer.js`; a blocked address sets `PosPrinterError.isBlocked`
+and leaves `isUnreachable` false, `verify()` reports `reason: 'blocked'`, and both
+Livewire views word that case separately from a network fault.
+`Support\BrowserAddress` is the PHP half.
+
 ---
 
 ## 2. A device has nowhere to record the address *this* browser can reach it on
@@ -141,6 +158,13 @@ candidate list from issue 1 — `browser_url` first, then derived loopback
 aliases, then `base_url` — so the server side and the JS agree on the order.
 Accept it as an optional argument on `register()` and expose it in the bundled
 `printer-devices` component.
+
+### Resolved
+
+`browser_url` is a nullable column of its own (migration
+`2026_12_04_000000_add_browser_url_to_avonez_pos_printer_devices_table`), null
+meaning "derive it". `PrinterDevice::browserUrls()` returns the candidate list in
+the same order as the JS `addressesFor()`, and `register()` takes `browserUrl`.
 
 ---
 
@@ -188,22 +212,35 @@ in one code path.
    is a print-server change as well as a package one, and it would remove the
    guessing entirely.
 
+### Resolved
+
+All four, the pairing code's `local` parameter included: the print server now
+advertises it and `SetupCode::$localUrl` reads it, so the address its own host
+should use is no longer guessed. The bundled scanner probes the candidate list
+and stores whichever answered, says when every candidate was blocked rather than
+silent, and offers typing the address and token by hand. The README spells out
+the supported topologies.
+
 ---
 
 ## 4. Print jobs cannot be listed, so a job history cannot be built
 
-### Symptom
+> **No longer true of either side.** Both changes below were made: the print
+> server added `GET /api/jobs` and the package added a local job log. The
+> symptom is kept as the record of what was true at the time.
 
-The application was asked for a job list on each printer's page. It cannot be
+### Symptom (as observed, print server and package v1.0.0 of December 2026)
+
+The application was asked for a job list on each printer's page. It could not be
 built, from the package or from the server:
 
-- `GET http://192.168.1.92:9123/api/jobs` → **404** on the running server; only
-  `GET /api/jobs/{id}` exists;
-- the package exposes `job(string $id)` and nothing that lists;
-- the README and CHANGELOG at v1.0.0 (the only release) mention no index.
+- `GET http://192.168.1.92:9123/api/jobs` → **404** on the server as it ran
+  then; only `GET /api/jobs/{id}` existed;
+- the package exposed `job()` and nothing that listed;
+- the README and CHANGELOG at v1.0.0 (the only release) mentioned no index.
 
-A caller can therefore only ask about a job whose id it already kept, and the
-package keeps no record of the jobs it submitted.
+A caller could therefore only ask about a job whose id it already kept, and the
+package kept no record of the jobs it submitted.
 
 ### What the application had to build around it
 
@@ -225,8 +262,26 @@ Either is useful; the second is cheap and does not need the server to change.
    print.
 
 Note for whoever does this: **the browser submits the jobs** in an integration
-like this one, so a local log needs a package endpoint the page can POST the
+like this one, so a local job log needs a package endpoint the page can POST the
 outcome to, not just a PHP-side hook.
+
+### Resolved
+
+Both, and they answer different questions — keep both.
+
+- **The server's own list.** `GET /api/jobs` exists now: newest first, paginated
+  (`page`, `per_page` up to 100), filterable by `printer`, `status` and an
+  inclusive `since` timestamp, answering `{"data": […], "meta": {page, per_page,
+  total}}`. The client exposes `jobs(array $filters = []): Collection` and
+  `jobPage()`, which keeps the counts, plus `job(int $id)`. Viewing, reprinting
+  or retrying a *saved document* stays app-only and is still not in the API.
+- **The local log.** `PrinterJob` and the `avonez_pos_printer_jobs` table record
+  every submission with its device, printer, template, role, status, remote job
+  id and operator, through `PrinterDevice::jobs()`. The browser posts its
+  outcomes to `POST /avonez-pos-printer/devices/{device}/jobs`, which is what a
+  `fromDevice()` client does automatically — the note above was right that a
+  PHP-side hook alone would have missed every browser-submitted job. This log
+  also survives off-network, where the server's own index cannot be reached.
 
 ---
 
@@ -235,10 +290,10 @@ outcome to, not just a PHP-side hook.
 ### Symptom
 
 `POST /api/print` and `POST /api/templates/{template}/…` reject any attribute
-the layout does not declare with a **422**, and silently substitute the
-layout's own demo values for anything omitted. There is no way to learn what a
-layout declares except `GET /api/templates/{template}` and reading the
-response.
+the layout does not declare with a **422**, and silently substitute a saved
+default — or the layout's own demo value — for anything omitted. There is no way
+to learn what a layout declares except `GET /api/templates/{template}` and
+reading the response.
 
 This bit hard. The integration's first document builder sent a sensible-looking
 payload (`paper`, `issuer`, `party`, `totals`, `footer`, `currency_symbol`,
@@ -261,9 +316,9 @@ re-specified in an application's tests.
    `attributeNames(): array`, `requiredAttributeNames(): array`,
    `itemKeys(): array`, and `validate(array $attributes): array` returning the
    undeclared keys (empty when the payload is acceptable).
-2. Have `print()` and `preview()` validate against the cached definition and
-   throw a `PrinterRequestFailed` that names the offending keys **before** the
-   request goes out, rather than surfacing a 422 from the far end.
+2. Have the template calls validate against the cached definition and throw a
+   `PrinterRequestFailed` that names the offending keys **before** the request
+   goes out, rather than surfacing a 422 from the far end.
 3. Cache template definitions per device (they change only when the server is
    upgraded) and expose `AvonezPosPrinterClient::template(string $key)` as the
    documented way to discover them.
@@ -271,6 +326,26 @@ re-specified in an application's tests.
    demo values. An operator who sees "ACME Store, 123 Example Street" on a real
    receipt needs to know that means an attribute was dropped, not that the
    application is misconfigured.
+
+### Resolved
+
+All four. `TemplateDefinition` carries `attributeNames()`,
+`ownAttributeNames()`, `requiredAttributeNames()`, `itemKeys()` and
+`validate()`; `templatePdf()`, `templateReceipt()` and `templatePrint()` check
+the payload against the definition cached per server and throw before sending,
+re-reading it once in case the server was upgraded; and
+`AvonezPosPrinterClient::template($key)` is the documented way to discover a
+layout. Tune it with the `templates` config section (`cache_ttl`, `validate`,
+`strict`).
+
+Two corrections to the symptom, from the server's current API:
+
+- an omitted attribute falls back to the **default saved in the print server's
+  Settings** first, and only then to the layout's demo value;
+- **every** layout also accepts `business_name`, `business_phone`,
+  `business_tax_id`, `tax_type`, `header` and `footer` on top of the attributes
+  it declares, and those are *not* listed in its `attributes` map. Local
+  validation allows them explicitly, or it would refuse a valid payload.
 
 ---
 
@@ -290,6 +365,47 @@ re-specified in an application's tests.
   README should say plainly that the endpoint hands out bearer tokens for
   printers, so integrators gate it behind the right authorisation and keep it
   off pages that do not print.
+
+### Resolved
+
+All three. The JS exports `looksLikeSetupCode` as an alias of
+`looksLikeSetupPayload`, so either name works; the README says that where PHP
+cannot route to the print server the browser is the only client and the PHP API
+is for pairing and bookkeeping; and it says plainly that the devices endpoint
+carries print server tokens, pointing at `can:` middleware and the
+`routes.ability` config.
+
+---
+
+## What has changed on the print server since this report
+
+Written 2026-12-24, from the server's own `/docs` and OpenAPI document. The
+package tracks all of it; this is here so nothing above is read as current.
+
+- **`POST /api/preview` and `POST /api/templates/{template}/image` are gone.**
+  The server no longer renders a job to screen images at all, so there is no
+  preview endpoint and no `PreviewResult`. Render a PDF instead —
+  `templatePdf()`, or `printTemplateInBrowser()` in the browser. Anything above
+  that mentions previewing an upload means this withdrawn pair.
+- **Printer types are `pos`, `laser` and `label`.** `thermal_bill_printer` and
+  `inkjet_or_laser_printer` are still accepted on a request and still enum
+  cases, but the server reports the new names; `PrinterType::canonical()` maps
+  one onto the other.
+- **A job's paper can be overridden per job**, through the `media` object on the
+  template pdf, receipt and print endpoints — roll width, sheet size, label size
+  and gap, or a label sheet format and how many labels of it are already used.
+  `Data\Media` is the PHP side.
+- **`GET /api/label-formats`** lists the label sheet grids configured in the app,
+  which `a4/labels` needs as `media.label_format`.
+- **A template reaches only the printer type holding its media**: `pos/*` a POS
+  printer, `a4/*` a laser printer, `label/*` a label printer. Sending one
+  elsewhere is a 422, which is why the bundled test print picks its layout by
+  the printer's type.
+- **The receipt (plain text) endpoint is POS-only.** A sheet or label layout has
+  no text form and is refused.
+- **Layout keys** are `pos/kot`, `pos/bot`, `pos/invoice`, `pos/estimate`,
+  `pos/purchase`, `a4/invoice`, `a4/estimate`, `a4/purchase`, `a4/labels` and
+  `label/product`. Read `templates()` rather than hard-coding them.
 ---
 
 
