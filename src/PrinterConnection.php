@@ -7,6 +7,7 @@ namespace AvonezPosPrinterClient\AvonezPosPrinterClient;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\JobPage;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LabelFormat;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LayoutDefinition;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
@@ -225,6 +226,15 @@ class PrinterConnection
     /**
      * Every registered layout with its page size and accepted attributes.
      *
+     * Only the layouts that can actually print: a layout an operator has turned
+     * off under Layouts on the till is withheld from this list, and every
+     * template endpoint refuses a job for it. So a picker built from this list
+     * is a shorter list on a server where one has been withdrawn, which is the
+     * intended behaviour rather than a layout that has gone missing. Read
+     * layouts() to see them all, turned-off ones included.
+     *
+     * Never cached, unlike template(): the list is what is printable now.
+     *
      * @return list<TemplateDefinition>
      */
     public function templates(): array
@@ -258,16 +268,24 @@ class PrinterConnection
      * One layout's definition, cached per print server for the configured TTL.
      *
      * The cache key holds the server's address and the template, never the token.
+     *
+     * A layout is stored data on the print server and an operator can correct
+     * one while it is running, so this cache may lag by up to its TTL. What a
+     * stale definition can get wrong is narrow, because the server will not
+     * accept a replacement that drops an attribute or starts requiring one: it
+     * can only be missing attributes added since the cache was filled, which
+     * guardAttributes() re-reads once before it refuses. Call forgetTemplate()
+     * when the application knows a layout changed.
      */
     public function cachedTemplate(string $key, bool $refresh = false): TemplateDefinition
     {
-        $ttl = (int) config('avonez-laravel-pos-printer-client.templates.cache_ttl', 3600);
+        $ttl = (int) config('avonez-laravel-pos-printer-client.templates.cache_ttl', 300);
 
         if ($ttl <= 0) {
             return $this->template($key);
         }
 
-        $cacheKey = 'avonez-pos-printer:template:'.hash('sha256', $this->baseUrl.'|'.$this->apiPrefix).':'.$key;
+        $cacheKey = $this->templateCacheKey($key);
 
         if (! $refresh) {
             $cached = Cache::get($cacheKey);
@@ -280,8 +298,28 @@ class PrinterConnection
         $definition = $this->template($key);
 
         Cache::put($cacheKey, $definition->toArray(), $ttl);
+        $this->rememberTemplateKey($key);
 
         return $definition;
+    }
+
+    /**
+     * Forget one cached layout definition for this print server, or all of them.
+     *
+     * For an application that knows a layout was corrected — it saved the
+     * definition itself, or an operator told it so — rather than one waiting
+     * out templates.cache_ttl. templates() is uncached, so only the per-layout
+     * definitions read by template() and the attribute guard are dropped here.
+     */
+    public function forgetTemplate(?string $key = null): void
+    {
+        $keys = $key === null ? $this->cachedTemplateKeys() : [$key];
+
+        foreach ($keys as $cached) {
+            Cache::forget($this->templateCacheKey($cached));
+        }
+
+        $this->storeTemplateKeys($key === null ? [] : array_values(array_diff($this->cachedTemplateKeys(), [$key])));
     }
 
     /**
@@ -415,6 +453,211 @@ class PrinterConnection
         }
     }
 
+    /**
+     * Every layout this print server holds, turned off and hidden ones
+     * included, each with its origin, its switches and its whole definition.
+     *
+     * This is the management view. Read templates() instead to know what can be
+     * printed and what attributes a job may carry.
+     *
+     * @return list<LayoutDefinition>
+     */
+    public function layouts(): array
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->url('/layouts')),
+            'Listing layouts',
+        );
+
+        $payload = $this->payload($response);
+        $layouts = is_array($payload['layouts'] ?? null) ? $payload['layouts'] : [];
+
+        /** @var list<LayoutDefinition> $definitions */
+        $definitions = array_values(array_map(
+            LayoutDefinition::fromArray(...),
+            array_filter($layouts, is_array(...)),
+        ));
+
+        return $definitions;
+    }
+
+    /** One layout and its whole definition — the thing to edit and send back. */
+    public function layout(string $key): LayoutDefinition
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->layoutUrl($key)),
+            sprintf('Reading layout "%s"', $key),
+        );
+
+        return LayoutDefinition::fromArray($this->payload($response));
+    }
+
+    /**
+     * Create a layout, or replace one that shipped with the print server.
+     *
+     * The server decides whether a definition is acceptable, and says so in
+     * words written for a person: a replacement may add attributes, relax a
+     * requirement and redraw the document, but it may not drop an attribute its
+     * callers send, start requiring one they do not send, or change the media
+     * it is drawn on. Each of those comes back as a PrinterRequestFailed naming
+     * what to put back. That rule is not repeated here: a second copy of it in
+     * PHP would only drift from the server's.
+     *
+     * Saving does not touch the cached template definitions, which describe a
+     * layout as a caller prints it: call forgetTemplate($key) afterwards where
+     * the same application also prints that layout, rather than letting the
+     * guard work from the definition as it was.
+     *
+     * @param  array<string, mixed>  $definition  The definition document.
+     * @param  string|null  $key  The layout to replace; taken from the definition when omitted.
+     *
+     * @throws PrinterRequestFailed when the definition is refused.
+     */
+    public function saveLayout(array $definition, ?string $key = null): LayoutDefinition
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $key === null
+                ? $request->post($this->url('/layouts'), ['definition' => $definition])
+                : $request->put($this->layoutUrl($key), ['definition' => $definition]),
+            $key === null ? 'Saving a layout' : sprintf('Saving layout "%s"', $key),
+        );
+
+        return LayoutDefinition::fromArray($this->payload($response));
+    }
+
+    /**
+     * Delete a layout added here; on one that replaced a shipped layout, put
+     * the shipped layout back.
+     *
+     * False for a shipped layout that was never replaced: there was nothing
+     * saved here to remove, and the layout itself stays.
+     */
+    public function deleteLayout(string $key): bool
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->delete($this->layoutUrl($key)),
+            sprintf('Deleting layout "%s"', $key),
+        );
+
+        return (bool) ($this->payload($response)['deleted'] ?? false);
+    }
+
+    /**
+     * Turn a layout off or back on, or hide it from the desktop application's
+     * own lists. A switch left null is left as it is.
+     *
+     * Turning one off withdraws it from templates() and makes every template
+     * endpoint refuse a job for it, while keeping the layout readable and
+     * editable. Hiding one is the desktop application's business: a hidden
+     * layout is still listed here and still prints.
+     */
+    public function setLayoutState(string $key, ?bool $enabled = null, ?bool $hidden = null): LayoutDefinition
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post(
+                $this->layoutUrl($key, '/state'),
+                $this->body(['enabled' => $enabled, 'hidden' => $hidden]),
+            ),
+            sprintf('Setting the state of layout "%s"', $key),
+        );
+
+        return LayoutDefinition::fromArray($this->payload($response));
+    }
+
+    /**
+     * A bundle of layouts, decoded rather than as bytes.
+     *
+     * $keys names exactly which layouts to take; otherwise $include is "saved"
+     * for the ones added or replaced on this server, or "all" for every one it
+     * holds. A bundle always carries a list, so an export of a single layout is
+     * still a one-element list: write it as it came. The desktop application's
+     * file dialogs filter on "*.print-layout.json".
+     *
+     * @param  list<string>|null  $keys
+     * @return array<string, mixed>
+     */
+    public function exportLayouts(?array $keys = null, string $include = 'saved'): array
+    {
+        $query = $keys === null ? ['include' => $include] : ['keys' => implode(',', $keys)];
+
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->get($this->url('/layouts/export'), $query),
+            'Exporting layouts',
+        );
+
+        return $this->payload($response);
+    }
+
+    /**
+     * What a bundle holds and what each layout in it would replace, saving none
+     * of it.
+     *
+     * Per layout: whether the key is "known" here, whether it is "built_in",
+     * what it "replaces" and whether it is already the "same". This is what a
+     * read-then-choose-then-import screen reads; pass the chosen keys to
+     * importLayouts().
+     *
+     * @param  array<string, mixed>  $bundle
+     * @return list<array<string, mixed>>
+     */
+    public function inspectLayoutBundle(array $bundle): array
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->url('/layouts/import').'?inspect=1', ['bundle' => $bundle]),
+            'Inspecting a layout bundle',
+        );
+
+        $payload = $this->payload($response);
+        $layouts = is_array($payload['layouts'] ?? null) ? $payload['layouts'] : [];
+
+        /** @var list<array<string, mixed>> $entries */
+        $entries = array_values(array_filter($layouts, is_array(...)));
+
+        return $entries;
+    }
+
+    /**
+     * Read a bundle back into this print server.
+     *
+     * $mode "merge" keeps the layouts already saved here and adds to them;
+     * "replace" makes the bundle the whole of what this server has saved.
+     * $keys takes only part of the bundle. One unusable layout refuses the
+     * whole bundle, so an import never lands half done.
+     *
+     * @param  array<string, mixed>  $bundle
+     * @param  list<string>|null  $keys
+     * @return array<string, mixed>
+     */
+    public function importLayouts(array $bundle, string $mode = 'merge', ?array $keys = null): array
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->url('/layouts/import'), $this->body([
+                'bundle' => $bundle,
+                'mode' => $mode,
+                'keys' => $keys,
+            ])),
+            'Importing layouts',
+        );
+
+        return $this->payload($response);
+    }
+
+    /**
+     * Forget every layout added or replaced on this print server, and turn them
+     * all back on — the shipped set, as the application was installed.
+     *
+     * @return array<string, mixed>
+     */
+    public function resetLayouts(): array
+    {
+        $response = $this->send(
+            fn (PendingRequest $request): Response => $request->post($this->url('/layouts/reset')),
+            'Resetting layouts',
+        );
+
+        return $this->payload($response);
+    }
+
     /** The pending request, for a call this class does not wrap. */
     public function request(bool $authenticated = true): PendingRequest
     {
@@ -489,6 +732,73 @@ class PrinterConnection
         $strict = $suffix !== '' && config('avonez-laravel-pos-printer-client.templates.strict', false) ? '?strict=1' : '';
 
         return $this->url('/templates/'.implode('/', $segments)).$suffix.$strict;
+    }
+
+    /**
+     * A layout key carries one slash too, as in "pos/invoice", and the layout
+     * endpoints take it as two path segments the same way the template ones do.
+     */
+    protected function layoutUrl(string $key, string $suffix = ''): string
+    {
+        $segments = array_map(rawurlencode(...), explode('/', trim($key, '/')));
+
+        return $this->url('/layouts/'.implode('/', $segments)).$suffix;
+    }
+
+    /** Holds the server's address and the template, never the token. */
+    protected function templateCacheKey(string $key): string
+    {
+        return 'avonez-pos-printer:template:'.$this->serverHash().':'.$key;
+    }
+
+    /**
+     * The keys cached for this server, kept because the cache has no way to ask
+     * for "everything under this prefix" and a tag needs a store that has them.
+     */
+    protected function templateIndexKey(): string
+    {
+        return 'avonez-pos-printer:template-keys:'.$this->serverHash();
+    }
+
+    protected function serverHash(): string
+    {
+        return hash('sha256', $this->baseUrl.'|'.$this->apiPrefix);
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function cachedTemplateKeys(): array
+    {
+        $cached = Cache::get($this->templateIndexKey());
+
+        /** @var list<string> $keys */
+        $keys = is_array($cached) ? array_values(array_filter($cached, is_string(...))) : [];
+
+        return $keys;
+    }
+
+    protected function rememberTemplateKey(string $key): void
+    {
+        $keys = $this->cachedTemplateKeys();
+
+        if (! in_array($key, $keys, true)) {
+            $this->storeTemplateKeys([...$keys, $key]);
+        }
+    }
+
+    /**
+     * The index outlives the definitions it names, which costs nothing: a key
+     * it still holds after its definition has expired only means one extra
+     * Cache::forget().
+     *
+     * @param  list<string>  $keys
+     */
+    protected function storeTemplateKeys(array $keys): void
+    {
+        $keys === []
+            ? Cache::forget($this->templateIndexKey())
+            : Cache::forever($this->templateIndexKey(), $keys);
     }
 
     protected function typeValue(PrinterType|string|null $type): ?string

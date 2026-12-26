@@ -1,10 +1,10 @@
 # Print server (printer driver) changes requested by the Laravel client
 
-> Status, 2026-12-24, read from the server's own `/docs` and OpenAPI document:
-> items 1–3 are **delivered** and the package consumes them. Item 4 is still
-> open. Items 5 and 6 are new, and came out of tracking the December 2026 API
-> update. Each delivered item keeps its original request for the record, with a
-> *Delivered* note saying what actually shipped.
+> Status, 2026-12-26: items 1–3 are **delivered** and the package consumes them.
+> Item 5 is **settled** by the layouts update: a layout now declares its media as
+> stored data, and `a4/labels` reports `label_sheet`. Items 4 and 6 are still
+> open. Each item keeps its original request for the record, with a note saying
+> what actually shipped.
 
 Changes below need the print server API itself, not this package. The client
 works without them (see "Client behaviour today"); each one removes a workaround.
@@ -88,7 +88,13 @@ application's origin, as it does today.
 
 ## 5. Say in the template definition when a layout needs a label format
 
-**New.** `a4/labels` cannot print without `media.label_format`, but nothing in
+**Settled, 2026-12-26.** The server reports `media: "label_sheet"` for `a4/labels`, read
+from its stored definition — a machine-readable answer, which is what was asked for, in a
+third form. `needsLabelFormat()` now reads that first and keeps the two older guesses
+behind it; `isLabel()` and `isDocument()` both answer true for a sheet of labels, which is
+what it is. The original request is kept below for the record.
+
+**Was:** `a4/labels` cannot print without `media.label_format`, but nothing in
 `GET /api/templates/{template}` says so: `label_format` is a *media* field, while
 `required` lists *attributes*, so the two never meet. A caller learns about it
 from the prose in `/docs` or from a 422.
@@ -128,3 +134,9 @@ published `/docs` does not already give away.
   gap or skip out of range — is refused before the request leaves.
 - Jobs are logged locally as well as read from the server's index; the local log is what
   records the operator and what works off-network.
+- Layouts are read and written as stored data through `/api/layouts` (`LayoutDefinition`,
+  `layouts()`, `saveLayout()`, `setLayoutState()`, the import and export calls). The rule
+  that a layout in use keeps the attributes its callers send is left to the server, which
+  refuses a breach with a 422 naming what to put back.
+- A layout an operator turned off is read from the server's own 422 wording, through
+  `PrinterRequestFailed::isTemplateDisabled()`, rather than pre-flighted.

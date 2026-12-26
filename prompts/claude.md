@@ -403,9 +403,34 @@ package tracks all of it; this is here so nothing above is read as current.
   the printer's type.
 - **The receipt (plain text) endpoint is POS-only.** A sheet or label layout has
   no text form and is refused.
-- **Layout keys** are `pos/kot`, `pos/bot`, `pos/invoice`, `pos/estimate`,
-  `pos/purchase`, `a4/invoice`, `a4/estimate`, `a4/purchase`, `a4/labels` and
-  `label/product`. Read `templates()` rather than hard-coding them.
+- **Layout keys** are `pos/invoice`, `pos/estimate`, `pos/purchase`, `pos/kot`,
+  `pos/bot`, `pos/manufacture-order`, `pos/transfer-slip`, `a4/invoice`,
+  `a4/estimate`, `a4/purchase`, `a4/manufacture-order`, `a4/transfer-slip`,
+  `a4/labels`, `label/product` and `label/inventory-w-70-h-30-mm`. Read
+  `templates()` rather than hard-coding them. The customer receipt is
+  `pos/invoice`; there is no `pos/receipt`, and the `receipt` role in the config
+  is a different thing.
+
+### The layouts update, 2026-12-26
+
+- **A layout is stored data**, not part of the server's build: it is a definition
+  document, and `/api/layouts` reads, writes, exports and imports them. So a
+  definition can change between two calls to the same server, which is why
+  `templates.cache_ttl` now defaults to 300 and `forgetTemplate()` exists.
+  `Data\LayoutDefinition` is the PHP side.
+- **Each layout carries `enabled` and `hidden`, outside its definition.**
+  `enabled: false` withdraws it from `GET /api/templates` and makes every
+  template endpoint refuse a job for it; `hidden` only keeps it out of the
+  desktop app's own lists, and a hidden layout still prints.
+  `PrinterRequestFailed::isTemplateDisabled()` tells that 422 from an unknown
+  key.
+- **The server reports `media: "receipt"` for POS layouts and `"label_sheet"`
+  for `a4/labels`**, which the package's predicates had wrong: `isReceipt()` was
+  false for every POS layout, and `a4/labels` matched none of the three. Both are
+  fixed, with `"roll"` kept for an older server on the other end.
+- **Quantities may arrive as six-decimal strings** and are formatted by the
+  server for display; the package passes them through untouched. No layout
+  requires `price` or `currency`.
 ---
 
 

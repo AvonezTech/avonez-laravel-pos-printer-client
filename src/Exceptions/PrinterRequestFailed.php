@@ -68,6 +68,24 @@ class PrinterRequestFailed extends PosPrinterException
     }
 
     /**
+     * Was this refused because the layout is turned off on the print server,
+     * rather than because the key or the payload is wrong?
+     *
+     * Both come back as a 422 with the server's own wording, so the two read
+     * alike to a caller — but an unknown key is a bug in the application, while
+     * a turned-off layout is an operator's decision that an operator can
+     * reverse under Layouts on the till. Worth telling apart when deciding what
+     * to show the person at the counter.
+     *
+     * Matched on the server's message, so a print server that predates the
+     * switch never reports one and this stays false.
+     */
+    public function isTemplateDisabled(): bool
+    {
+        return str_contains($this->getMessage(), 'is turned off on this print server');
+    }
+
+    /**
      * The job the server recorded before the print failed, when it reported one.
      *
      * @return array<string, mixed>|null

@@ -38,13 +38,24 @@ final readonly class TemplateDefinition
         'footer',
     ];
 
+    /** Media spellings that mean a POS roll; "roll" is what an older server reports. */
+    public const array RECEIPT_MEDIA = ['receipt', 'roll'];
+
+    /** Media spellings that carry labels: a label printer's stock, or a sheet of them. */
+    public const array LABEL_MEDIA = ['label', 'label_sheet'];
+
+    /** Media spellings drawn for a page in a laser printer, a sheet of labels included. */
+    public const array SHEET_MEDIA = ['sheet', 'label_sheet'];
+
     /**
      * @param  array<string, mixed>  $attributes
      * @param  list<string>  $required  Attributes the server insists on; empty when it does not say.
      * @param  list<string>  $itemKeys  Keys of one row in the layout's line-item list.
      * @param  string|null  $document  The kind of document drawn, e.g. "label" or "invoice".
      * @param  PrinterType|null  $printerType  The only type of printer this layout reaches.
-     * @param  string|null  $mediaKind  The media it needs: "roll", "sheet" or "label".
+     * @param  string|null  $mediaKind  The media it needs: "receipt" (a POS roll,
+     *                                  spelled "roll" by older servers), "sheet",
+     *                                  "label" or "label_sheet".
      */
     public function __construct(
         public string $key,
@@ -177,36 +188,54 @@ final readonly class TemplateDefinition
             || in_array($attribute, self::DOCUMENT_ATTRIBUTES, true);
     }
 
-    /** True for receipt layouts, which belong on a POS roll. */
+    /**
+     * True for receipt layouts, which belong on a POS roll.
+     *
+     * The server reports "receipt"; "roll" is kept because an older print
+     * server on the other end says that instead, and because the property's
+     * published wording names it.
+     */
     public function isReceipt(): bool
     {
-        return $this->mediaKind === 'roll' || ($this->mediaKind === null && ($this->page?->isRoll() ?? false));
+        return in_array($this->mediaKind, self::RECEIPT_MEDIA, true)
+            || ($this->mediaKind === null && ($this->page?->isRoll() ?? false));
     }
 
-    /** True for label layouts, which print one label per row of "items". */
+    /**
+     * True for layouts that carry labels, one per row of "items": a label
+     * printer's own stock, and a sheet of labels in a laser printer.
+     */
     public function isLabel(): bool
     {
-        return $this->mediaKind === 'label' || ($this->mediaKind === null && $this->group() === 'label');
+        return in_array($this->mediaKind, self::LABEL_MEDIA, true)
+            || ($this->mediaKind === null && $this->group() === 'label');
     }
 
-    /** True for sheet layouts, drawn for a page in a laser printer. */
+    /**
+     * True for layouts drawn for a page in a laser printer, a sheet of labels
+     * included — which is why this and isLabel() both answer true for
+     * "a4/labels". The three predicates were never exclusive.
+     */
     public function isDocument(): bool
     {
-        return $this->mediaKind === 'sheet' || ($this->mediaKind === null && $this->group() === 'a4');
+        return in_array($this->mediaKind, self::SHEET_MEDIA, true)
+            || ($this->mediaKind === null && $this->group() === 'a4');
     }
 
     /**
      * True when the layout draws a grid of labels on a sheet, so the job needs
      * a media.label_format naming which sheet it is printed on.
      *
-     * Read from what the server reports — a label document on sheet media, or
-     * label_format named outright in "required" — rather than from the key, so
-     * a second sheet-label layout is covered too. The server has the final say:
-     * a job missing the format is refused with a message that names it.
+     * Read from what the server reports — "label_sheet" media, a label document
+     * on sheet media, or label_format named outright in "required" — rather
+     * than from the key, so a second sheet-label layout is covered too. The
+     * server has the final say: a job missing the format is refused with a
+     * message that names it.
      */
     public function needsLabelFormat(): bool
     {
-        return ($this->document === 'label' && $this->mediaKind === 'sheet')
+        return $this->mediaKind === 'label_sheet'
+            || ($this->document === 'label' && $this->mediaKind === 'sheet')
             || in_array('label_format', $this->required, true);
     }
 

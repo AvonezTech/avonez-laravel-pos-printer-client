@@ -153,15 +153,39 @@ printer type holding its media (`pos/*` POS, `a4/*` laser, `label/*` label), whi
 `TemplateDefinition::reaches($printer)` answers without a round trip.
 
 Ask for a layout's accepted attributes with `AvonezPosPrinterClient::template($key)`
-(cached per server) instead of guessing: the server rejects an undeclared attribute with a 422,
-so the package checks `$definition->validate($attributes)` and throws before sending. An
-attribute you omit falls back to the default saved in the server's Settings, or to the
-layout's demo value — "ACME Store, 123 Example Street" on a real receipt means an attribute
-was dropped.
+(cached per server for `templates.cache_ttl`, 300s) instead of guessing: the server rejects an
+undeclared attribute with a 422, so the package checks `$definition->validate($attributes)`
+and throws before sending. An attribute you omit falls back to the default saved in the
+server's Settings, or to the layout's demo value — "ACME Store, 123 Example Street" on a real
+receipt means an attribute was dropped.
+
+A layout is stored data the operator can correct on a running server, so that cache can lag.
+Call `AvonezPosPrinterClient::forgetTemplate($key)` (or `forgetTemplate()` for all of a
+station's) when the app knows a layout changed; `templates()` itself is never cached.
+
+Send quantities as you hold them, numbers or strings: the server formats `"1000.000000"` for
+display, so do not round first. No layout requires `price` or `currency`.
 
 Every layout also accepts `business_name`, `business_phone`, `business_tax_id`, `tax_type`,
 `header` and `footer` on top of its own attributes. Use `ownAttributeNames()` for the fields
 a form should show and `attributeNames()` for everything accepted.
+
+An operator can turn a layout off under Layouts on the till. `templates()` stops listing it
+and every template endpoint refuses a job for it with a 422 in the server's own words, so a
+shorter template list is expected rather than a fault. Tell that apart from a misspelled key
+with `PrinterRequestFailed::isTemplateDisabled()` — the first is someone's decision, the
+second a bug in the app. Do not pre-flight it; the 422 is enough.
+
+### 7. Manage layouts, where the app should (optional)
+
+Printing needs none of this. `AvonezPosPrinterClient::layouts($device)` and `layout($key)`
+read every stored layout as `Data\LayoutDefinition` (`origin`, `enabled`, `hidden`,
+`definition`), turned-off ones included; the writes are on the connection —
+`saveLayout()`, `setLayoutState()`, `deleteLayout()`, `exportLayouts()`,
+`inspectLayoutBundle()`, `importLayouts()`, `resetLayouts()`. A replacement may not drop an
+attribute its callers send or change its media; the server refuses that with a 422 naming
+what to put back, so do not re-check the rule in PHP. Bundles are decoded arrays holding a
+list, written as `*.print-layout.json`.
 
 `AvonezPosPrinterClient::for($device)->jobPage([...])` / `client.jobs({...})` list the
 server's own jobs with its counts; `templates.strict` (or `strict: true` in JS) makes the
@@ -182,11 +206,14 @@ Read before executing:
 - endpoints: `GET|POST /avonez-pos-printer/devices`,
   `GET /avonez-pos-printer/devices/{device}`,
   `POST /avonez-pos-printer/devices/{device}/sync`, guarded by `['web', 'auth']`
-- layouts: `pos/kot`, `pos/bot`, `pos/invoice`, `pos/estimate`, `pos/purchase`,
-  `a4/invoice`, `a4/estimate`, `a4/purchase`, `a4/labels`, `label/product` — read
-  `templates()` rather than hard-coding this list, which moves with the server
+- layouts: `pos/invoice` (the customer receipt — there is no `pos/receipt`), `pos/estimate`,
+  `pos/purchase`, `pos/kot`, `pos/bot`, `pos/manufacture-order`, `pos/transfer-slip`,
+  `a4/invoice`, `a4/estimate`, `a4/purchase`, `a4/manufacture-order`, `a4/transfer-slip`,
+  `a4/labels`, `label/product`, `label/inventory-w-70-h-30-mm` — read `templates()` rather
+  than hard-coding this list: layouts are stored data on the server and can be added there
 - exceptions: `PrinterUnreachable`, `PrinterRequestFailed` (carries `status`, `payload`,
-  `job()`), `InvalidSetupCode`, `OwnerNotResolvable`, all extending `PosPrinterException`
+  `job()`, `isTemplateDisabled()`), `InvalidSetupCode`, `OwnerNotResolvable`, all extending
+  `PosPrinterException`
 
 ## Examples
 
@@ -207,6 +234,10 @@ Read before executing:
   print server tokens, so add `can:` middleware or the `routes.ability` config where being
   logged in is not enough
 - do not hard-code printer names in POS code; assign a role and ask for the role
+- do not confuse the `receipt` **role** in the config with a layout key: the customer
+  receipt is `pos/invoice`, and `pos/receipt` does not exist
+- do not treat `isReceipt()`, `isLabel()` and `isDocument()` as mutually exclusive:
+  `a4/labels` is a sheet, in a laser printer, carrying labels, and answers two of them
 - do not send a layout to the wrong printer type, or a `label/*` job without the label
   size and an `a4/labels` job without a `label_format`
 - do not set a `media` field to null to mean "default": omit it, or the server is told to

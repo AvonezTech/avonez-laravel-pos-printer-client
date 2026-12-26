@@ -1,6 +1,59 @@
 # Release Notes
 
-## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/Stable Release...HEAD)
+## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.4...HEAD)
+
+Tracks the print server's layouts update: layouts are stored data now, and an operator
+can add, correct or turn one off on a running server.
+
+### Added
+
+- `PrinterRequestFailed::isTemplateDisabled()`, true when a job was refused because an
+  operator turned that layout off on the print server rather than because the key or the
+  payload is wrong. Both come back as a 422 carrying the server's own wording, but a wrong
+  key is a bug in the application and a turned-off layout is a decision someone can
+  reverse. False against a print server that predates the switch.
+- `PrinterConnection::forgetTemplate(?string $key = null)` and
+  `AvonezPosPrinterClient::forgetTemplate()`, dropping one cached layout definition for a
+  print server or all of them, for an application that knows a layout changed and does not
+  want to wait out `templates.cache_ttl`. `templates()` is uncached, so it needs no
+  dropping.
+- `Data\LayoutDefinition` and the layout management calls on `PrinterConnection`, from the
+  print server's new `/api/layouts` endpoints: `layouts()`, `layout()`, `saveLayout()`,
+  `deleteLayout()`, `setLayoutState()`, `exportLayouts()`, `inspectLayoutBundle()`,
+  `importLayouts()` and `resetLayouts()`, with `AvonezPosPrinterClient::layouts()` and
+  `layout()` for the reads. A layout is stored data on the print server now, so a host
+  application can add one, correct one, turn one off or carry a set between installations
+  instead of sending an operator to the desktop app on the till. Printing needs none of
+  it. The server owns the rule that a layout in use keeps the attributes its callers send;
+  a breach comes back as a 422 naming what to put back, unchanged.
+
+### Changed
+
+- `templates.cache_ttl` now defaults to **300** seconds, down from 3600. A layout is stored
+  data an operator can correct on a running server, not something that changes only on
+  upgrade, and the call is cheap and local. No signature changed; set
+  `AVONEZ_POS_PRINTER_TEMPLATE_CACHE_TTL` to keep the old value.
+- The `templates` config comment no longer promises that layout definitions change only
+  when the print server is upgraded, which is no longer true.
+- The README's layout table lists all fifteen keys the print server draws, the five new
+  ones included, and the example reads `pos/invoice` — the customer receipt — rather than
+  `pos/receipt`, which has never been a layout. The `receipt` role in the config is a
+  different thing and the two read as one before.
+
+### Fixed
+
+- `TemplateDefinition::isReceipt()` was false for every POS layout. The print server
+  reports `media: "receipt"` and the method only accepted `"roll"`, so `pos/kot`,
+  `pos/bot`, `pos/invoice`, `pos/estimate`, `pos/purchase` and both new `pos/*` documents
+  all reported false. Both spellings are accepted now, `"roll"` kept for an older print
+  server on the other end.
+- `a4/labels` matched none of `isLabel()`, `isDocument()` or `needsLabelFormat()`: it
+  reports `media: "label_sheet"`, which none of the three allowed for, so the one layout
+  that genuinely needs `media.label_format` was the one reporting it did not. It now
+  satisfies all three — a sheet, in a laser printer, carrying labels. The three predicates
+  were never mutually exclusive.
+
+## [v1.0.4](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.3...v1.0.4) - 2026-12-24
 
 Tracks the print server's updated API.
 

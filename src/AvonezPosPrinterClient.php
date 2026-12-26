@@ -7,6 +7,7 @@ namespace AvonezPosPrinterClient\AvonezPosPrinterClient;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Contracts\ResolvesPrinterOwner;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\HealthStatus;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LabelFormat;
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\LayoutDefinition;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\Media;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrinterInfo;
 use AvonezPosPrinterClient\AvonezPosPrinterClient\Data\PrintJob;
@@ -405,8 +406,9 @@ class AvonezPosPrinterClient
 
     /**
      * One layout's definition: the attributes it declares, its item keys and
-     * its page. Cached per print server, since layouts change only when the
-     * server is upgraded.
+     * its page. Cached per print server for templates.cache_ttl, which a
+     * layout corrected on a running server may outlast: pass $refresh, or call
+     * forgetTemplate(), when the application knows one changed.
      *
      * @throws PosPrinterException
      */
@@ -415,6 +417,42 @@ class AvonezPosPrinterClient
         $device ??= $this->defaultDevice();
 
         return $this->for($device)->cachedTemplate($key, $refresh);
+    }
+
+    /**
+     * Drop one cached layout definition for a print server, or all of them, so
+     * the next read goes back to the server instead of waiting out the TTL.
+     *
+     * @throws PosPrinterException
+     */
+    public function forgetTemplate(?string $key = null, ?PrinterDevice $device = null): void
+    {
+        $this->for($device ?? $this->defaultDevice())->forgetTemplate($key);
+    }
+
+    /**
+     * Every layout a print server holds as stored data, turned off and hidden
+     * ones included — the management view, not the printable list.
+     *
+     * Server-side, so it needs the print server's network.
+     *
+     * @return list<LayoutDefinition>
+     */
+    public function layouts(?PrinterDevice $device = null): array
+    {
+        return $this->for($device ?? $this->defaultDevice())->layouts();
+    }
+
+    /**
+     * One layout and its whole definition document.
+     *
+     * Writing one back names its server outright, so saveLayout(),
+     * setLayoutState(), deleteLayout() and the import and export calls live on
+     * the connection: AvonezPosPrinterClient::for($device)->saveLayout(...).
+     */
+    public function layout(string $key, ?PrinterDevice $device = null): LayoutDefinition
+    {
+        return $this->for($device ?? $this->defaultDevice())->layout($key);
     }
 
     /**

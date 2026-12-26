@@ -523,3 +523,178 @@ it('keeps the counts the job list reports', function () {
         ->and($page->jobs->first()->id)->toBe(9)
         ->and(collect($page)->pluck('id')->all())->toBe([9, 8]);
 });
+
+it('tells a layout an operator turned off apart from a key the server never heard of', function () {
+    Http::fake([
+        '*/api/templates/pos/invoice/print' => Http::response([
+            'message' => 'The pos/invoice template is turned off on this print server. Turn it back on under Layouts to print it.',
+        ], 422),
+        '*/api/templates/pos/nope/print' => Http::response([
+            'message' => 'There is no "pos/nope" print template. Available templates: pos/kot, pos/invoice.',
+        ], 422),
+    ]);
+
+    config()->set('avonez-laravel-pos-printer-client.templates.validate', false);
+
+    $disabled = null;
+    $unknown = null;
+
+    try {
+        connection()->templatePrint('pos/invoice');
+    } catch (PrinterRequestFailed $e) {
+        $disabled = $e;
+    }
+
+    try {
+        connection()->templatePrint('pos/nope');
+    } catch (PrinterRequestFailed $e) {
+        $unknown = $e;
+    }
+
+    expect($disabled?->isTemplateDisabled())->toBeTrue()
+        ->and($disabled?->status)->toBe(422)
+        ->and($disabled?->getMessage())->toContain('Turn it back on under Layouts')
+        ->and($unknown?->isTemplateDisabled())->toBeFalse();
+});
+
+it('reads a shorter template list when a layout has been withdrawn, without calling it an error', function () {
+    Http::fake(['*/api/templates' => Http::response(['templates' => [
+        ['key' => 'pos/kot', 'label' => 'Kitchen Order Ticket (80mm)', 'media' => 'receipt', 'printer_type' => 'pos'],
+    ]])]);
+
+    $templates = connection()->templates();
+
+    expect($templates)->toHaveCount(1)
+        ->and($templates[0]->key)->toBe('pos/kot')
+        ->and(array_map(fn (TemplateDefinition $template): string => $template->key, $templates))->not->toContain('pos/invoice');
+});
+
+it('knows a POS layout by the media the server really reports', function () {
+    $receipt = TemplateDefinition::fromArray(['key' => 'pos/invoice', 'label' => 'Invoice', 'media' => 'receipt']);
+    $roll = TemplateDefinition::fromArray(['key' => 'pos/invoice', 'label' => 'Invoice', 'media' => 'roll']);
+    $silent = TemplateDefinition::fromArray([
+        'key' => 'pos/invoice', 'label' => 'Invoice',
+        'page' => ['width_mm' => 80, 'height_mm' => null, 'margin_mm' => 3],
+    ]);
+
+    expect($receipt->isReceipt())->toBeTrue()
+        ->and($roll->isReceipt())->toBeTrue()
+        ->and($silent->isReceipt())->toBeTrue()
+        ->and($receipt->isLabel())->toBeFalse()
+        ->and($receipt->isDocument())->toBeFalse();
+});
+
+it('classifies a sheet of labels as a sheet, as labels, and as needing a format', function () {
+    $sheet = TemplateDefinition::fromArray([
+        'key' => 'a4/labels', 'label' => 'Labels (A4 sheet)', 'stock' => 'sheet',
+        'page' => ['width_mm' => 210, 'height_mm' => 297, 'margin_mm' => 0],
+        'attributes' => ['items' => []], 'required' => ['items'],
+        'document' => 'label', 'printer_type' => 'laser', 'media' => 'label_sheet',
+    ]);
+
+    expect($sheet->isLabel())->toBeTrue()
+        ->and($sheet->isDocument())->toBeTrue()
+        ->and($sheet->needsLabelFormat())->toBeTrue()
+        ->and($sheet->isReceipt())->toBeFalse();
+});
+
+it('reads the five layouts the print server added', function (string $key, string $media, string $printerType) {
+    $definition = TemplateDefinition::fromArray([
+        'key' => $key, 'label' => 'Added layout', 'media' => $media, 'printer_type' => $printerType,
+        'page' => ['width_mm' => 80, 'height_mm' => $media === 'receipt' ? null : 297, 'margin_mm' => 3],
+    ]);
+
+    expect($definition->key)->toBe($key)
+        ->and($definition->mediaKind)->toBe($media)
+        ->and($definition->printerType)->toBe(PrinterType::from($printerType))
+        ->and($definition->isReceipt())->toBe($media === 'receipt')
+        ->and($definition->isLabel())->toBe($media === 'label')
+        ->and($definition->isDocument())->toBe($media === 'sheet');
+})->with([
+    ['a4/manufacture-order', 'sheet', 'laser'],
+    ['pos/manufacture-order', 'receipt', 'pos'],
+    ['a4/transfer-slip', 'sheet', 'laser'],
+    ['pos/transfer-slip', 'receipt', 'pos'],
+    ['label/inventory-w-70-h-30-mm', 'label', 'label'],
+]);
+
+it('sends a quantity string through untouched, because the print server formats it', function () {
+    Http::fake([
+        '*/api/templates/pos/transfer-slip' => Http::response([
+            'key' => 'pos/transfer-slip', 'label' => 'Transfer slip', 'media' => 'receipt', 'printer_type' => 'pos',
+            'attributes' => ['from_name' => 'Store', 'to_name' => 'Unit 2', 'items' => []],
+            'required' => ['business_name', 'document_number', 'from_name', 'to_name', 'items'],
+        ]),
+        '*/api/templates/pos/transfer-slip/print' => Http::response(['id' => 4, 'status' => 'printed']),
+    ]);
+
+    $attributes = [
+        'from_name' => 'Store',
+        'to_name' => 'Unit 2',
+        'items' => [['product_name' => 'Steel rod', 'quantity' => '1000.000000', 'unit' => 'kg']],
+    ];
+
+    $definition = connection()->template('pos/transfer-slip');
+
+    expect($definition->validate($attributes))->toBe([]);
+
+    connection()->templatePrint('pos/transfer-slip', $attributes);
+
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/print')
+        && $request['attributes']['items'][0]['quantity'] === '1000.000000');
+});
+
+it('prints a label that carries no price, which no layout requires', function () {
+    Http::fake([
+        '*/api/templates/label/inventory-w-70-h-30-mm' => Http::response([
+            'key' => 'label/inventory-w-70-h-30-mm', 'label' => 'Inventory label 70 x 30 mm',
+            'media' => 'label', 'printer_type' => 'label', 'document' => 'label',
+            'attributes' => ['product_name' => '', 'sku' => '', 'qr_payload' => '', 'quantity' => null, 'unit' => '', 'price' => null, 'meta_lines' => []],
+            'required' => ['product_name', 'sku', 'qr_payload'],
+        ]),
+        '*/api/templates/label/inventory-w-70-h-30-mm/print' => Http::response(['id' => 5, 'status' => 'printed']),
+    ]);
+
+    $definition = connection()->template('label/inventory-w-70-h-30-mm');
+
+    expect($definition->requiredAttributeNames())->toBe(['product_name', 'sku', 'qr_payload'])
+        ->and($definition->requiredAttributeNames())->not->toContain('price')
+        ->and($definition->requiredAttributeNames())->not->toContain('currency');
+
+    $job = connection()->templatePrint('label/inventory-w-70-h-30-mm', [
+        'product_name' => 'Steel rod', 'sku' => 'SR-12', 'qr_payload' => 'SR-12', 'quantity' => '12.500000', 'unit' => 'kg',
+    ]);
+
+    expect($job->printed())->toBeTrue();
+
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/print')
+        && ! array_key_exists('price', (array) $request['attributes']));
+});
+
+it('drops exactly one cached layout definition and leaves the others', function () {
+    Http::fake([
+        '*/api/templates/pos/kot' => Http::response(['key' => 'pos/kot', 'label' => 'KOT', 'attributes' => ['heading' => 'x']]),
+        '*/api/templates/pos/invoice' => Http::response(['key' => 'pos/invoice', 'label' => 'Invoice', 'attributes' => ['heading' => 'y']]),
+    ]);
+
+    connection()->cachedTemplate('pos/kot');
+    connection()->cachedTemplate('pos/invoice');
+    connection()->cachedTemplate('pos/kot');
+    connection()->cachedTemplate('pos/invoice');
+
+    Http::assertSentCount(2);
+
+    connection()->forgetTemplate('pos/kot');
+
+    connection()->cachedTemplate('pos/kot');
+    connection()->cachedTemplate('pos/invoice');
+
+    Http::assertSentCount(3);
+
+    connection()->forgetTemplate();
+
+    connection()->cachedTemplate('pos/kot');
+    connection()->cachedTemplate('pos/invoice');
+
+    Http::assertSentCount(5);
+});

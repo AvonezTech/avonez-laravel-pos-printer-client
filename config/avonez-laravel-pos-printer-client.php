@@ -100,8 +100,13 @@ return [
     | Template Definitions
     |--------------------------------------------------------------------------
     |
-    | Layout definitions change only when the print server is upgraded, so each
-    | one is cached per server for this many seconds (0 disables the cache).
+    | A layout is stored data on the print server and an operator can correct
+    | one while it is running, so this cache may lag by up to its TTL (0
+    | disables it). A payload naming an attribute added since the cache was
+    | filled is re-checked against the server once before it is refused, and
+    | PrinterConnection::forgetTemplate() drops a definition outright when the
+    | application knows a layout changed.
+    |
     | With validation on, a template call naming an attribute the layout never
     | declared fails before the request is sent, instead of as a 422 from the
     | print server.
@@ -110,7 +115,7 @@ return [
 
     'templates' => [
 
-        'cache_ttl' => (int) env('AVONEZ_POS_PRINTER_TEMPLATE_CACHE_TTL', 3600),
+        'cache_ttl' => (int) env('AVONEZ_POS_PRINTER_TEMPLATE_CACHE_TTL', 300),
 
         'validate' => (bool) env('AVONEZ_POS_PRINTER_VALIDATE_ATTRIBUTES', true),
 

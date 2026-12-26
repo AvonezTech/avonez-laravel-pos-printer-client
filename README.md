@@ -284,7 +284,8 @@ $printer = AvonezPosPrinterClient::for($device);
 
 $printer->health()->ok;
 $printer->printers();                              // list<PrinterInfo>
-$printer->templates();                             // list<TemplateDefinition>
+$printer->templates();                             // list<TemplateDefinition> — what can print
+$printer->layouts();                               // list<LayoutDefinition> — every stored layout
 $printer->labelFormats();                          // list<LabelFormat>
 $printer->templatePdf('a4/estimate', [...]);       // raw PDF bytes
 $printer->templateReceipt('pos/kot', [...])->text; // POS layouts only
@@ -328,8 +329,12 @@ The print server rejects an attribute a layout never declared with a **422**, an
 reading "ACME Store, 123 Example Street" therefore means an attribute was dropped, not that
 the application is misconfigured.
 
+The customer receipt is **`pos/invoice`** — there is no `pos/receipt` layout. The
+`receipt` entry in the `roles` config is a different thing: a named job a station prints,
+which you point at whichever layout and printer you like.
+
 ```php
-$definition = AvonezPosPrinterClient::template('pos/receipt');   // cached per print server
+$definition = AvonezPosPrinterClient::template('pos/invoice');   // cached per print server
 
 $definition->attributeNames();          // everything accepted, business details included
 $definition->ownAttributeNames();       // only this layout's own: ['heading', 'items', ...]
@@ -337,7 +342,7 @@ $definition->requiredAttributeNames();  // only what the server declares require
 $definition->itemKeys();                // keys of one line item
 $definition->validate($attributes);     // undeclared keys; [] when acceptable
 $definition->printerType;               // the only type of printer it reaches
-$definition->mediaKind;                 // 'roll', 'sheet' or 'label'
+$definition->mediaKind;                 // 'receipt', 'sheet', 'label' or 'label_sheet'
 ```
 
 On top of its own attributes, **every layout also accepts `business_name`,
@@ -347,17 +352,62 @@ print server fills it from its own Settings; send one and yours wins.
 `templatePrint()`, `templateReceipt()` and `templatePdf()` check the
 payload against the cached definition and throw a `PrinterRequestFailed` naming the
 offending keys *before* anything is sent. A cached definition is re-read once before it
-refuses, in case the server was upgraded. Tune it in the `templates` config section
+refuses, in case the layout has changed since. Tune it in the `templates` config section
 (`cache_ttl`, `validate`).
 
+**A definition can change while the print server is running**, because a layout is stored
+data rather than part of a build. The cache therefore lags by up to `templates.cache_ttl`
+(300 seconds by default). What that can get wrong is narrow: the print server will not
+accept a replacement that drops an attribute its callers send or starts requiring one they
+do not, so a stale definition can only be *missing* attributes added since — which the
+guard re-reads once before refusing. Drop a definition outright when the application knows
+a layout changed:
+
+```php
+AvonezPosPrinterClient::forgetTemplate('pos/invoice');   // one layout, on the default station
+AvonezPosPrinterClient::forgetTemplate(null, $device);   // every layout cached for one station
+
+AvonezPosPrinterClient::for($device)->forgetTemplate('pos/invoice');
+```
+
+`templates()` is never cached, so it needs no dropping.
+
+### A layout an operator turned off
+
+An operator can withdraw a layout under **Layouts** on the till. It stays on the server,
+readable and editable, but it does not print:
+
+- `templates()` **stops listing it**, so a picker built from that list gets shorter. That is
+  the intended behaviour, not a layout that has gone missing.
+- every template endpoint refuses a job for it with a **422** carrying the server's own
+  wording, which `PrinterRequestFailed` keeps: *"The pos/invoice template is turned off on
+  this print server. Turn it back on under Layouts to print it."*
+
+An unknown key answers the same way, and the two call for different handling — a wrong key
+is a bug in the application, a turned-off layout is a decision someone can reverse:
+
+```php
+try {
+    AvonezPosPrinterClient::printTemplateFor('receipt', 'pos/invoice', $attributes);
+} catch (PrinterRequestFailed $e) {
+    if ($e->isTemplateDisabled()) {
+        // Show the operator the server's message: they can turn it back on themselves.
+    }
+}
+```
+
+Nothing is pre-flighted for this: the 422 is enough, and a check before every print would
+cost a round trip to learn what the server decides anyway.
+
 Responses come back as typed objects — `HealthStatus`, `PrinterInfo`, `PrintJob`,
-`JobPage`, `ReceiptResult`, `TemplateDefinition`, `PageSize`, `LabelFormat`, `Media` — and failures as
+`JobPage`, `ReceiptResult`, `TemplateDefinition`, `LayoutDefinition`, `PageSize`, `LabelFormat`,
+`Media` — and failures as
 exceptions that keep the print server's own wording, which is written for an operator:
 
 | Exception | Means |
 | --- | --- |
 | `PrinterUnreachable` | Nothing answered. Usually the wrong network, which is normal. |
-| `PrinterRequestFailed` | The server refused the job. Carries `status`, `payload` and `job()`. |
+| `PrinterRequestFailed` | The server refused the job. Carries `status`, `payload`, `job()` and `isTemplateDisabled()`. |
 | `InvalidSetupCode` | A scanned payload was not a usable pairing code. |
 | `OwnerNotResolvable` | No owner resolver is configured, or it returned nothing. |
 | `PosPrinterException` | Base class for all of the above. |
@@ -461,12 +511,106 @@ php artisan vendor:publish --tag="avonez-laravel-pos-printer-client-views"
 The print server draws these, each accepting its own attributes — ask it with
 `templates()` rather than hard-coding them:
 
-| Key | Paper |
-| --- | --- |
-| `pos/kot`, `pos/bot` | 80mm roll — kitchen and bar tickets |
-| `pos/estimate`, `pos/purchase` | 80mm roll — receipts |
-| `a4/estimate`, `a4/purchase` | A4 sheet |
-| `label/inventory-w-70-h-30-mm` | 70 × 30mm label |
+| Key | Paper | What it is |
+| --- | --- | --- |
+| `pos/invoice` | 80mm roll | The customer receipt |
+| `pos/estimate`, `pos/purchase` | 80mm roll | Quotation and purchase |
+| `pos/kot`, `pos/bot` | 80mm roll | Kitchen and bar tickets |
+| `pos/manufacture-order` | 80mm roll | What a unit makes, and the material issued for it |
+| `pos/transfer-slip` | 80mm roll | A raw material transfer, with vehicle and signatures |
+| `a4/invoice`, `a4/estimate`, `a4/purchase` | A4 sheet | The same documents for a laser printer |
+| `a4/manufacture-order`, `a4/transfer-slip` | A4 sheet | The same, on a page |
+| `a4/labels` | A4 sheet of labels | A grid of labels; needs `media.label_format` |
+| `label/product` | Label printer | One label per row of `items` |
+| `label/inventory-w-70-h-30-mm` | 70 × 30mm label | One label designating a bundle of goods |
+
+A few things these layouts assume, which matter when building a payload:
+
+- **Quantities may be sent as numbers or as strings.** A system that conserves them exactly
+  sends `"1000.000000"`; the print server formats that for display — trailing zeros
+  trimmed, up to three decimals — so send the value as you hold it and do not round it
+  first. The package passes a string through untouched.
+- **`price` and `currency` are optional everywhere.** No layout requires either, and a
+  document may carry no money at all. `label/inventory-w-70-h-30-mm` prints no price line
+  unless a price was really sent, and requires only `product_name`, `sku` and `qr_payload`.
+- A manufacture order **omits its materials section entirely** when nothing was issued.
+
+Layouts are stored data on the print server, not part of its build: an operator can add
+one, correct one, or turn one off while it is running. See
+[Managing layouts](#managing-layouts).
+
+## Managing layouts
+
+A layout is a **definition document** the print server stores: its key, the media it is
+drawn for, the attributes it accepts and the blocks it draws. A new document, or a
+correction to one, is installed by sending its definition — no new build of the print
+server, and no release of this package.
+
+Printing needs none of this. It is here so a host application can manage layouts itself
+instead of sending an operator to the desktop app on the till.
+
+```php
+use AvonezPosPrinterClient\AvonezPosPrinterClient\Facades\AvonezPosPrinterClient;
+
+$layouts = AvonezPosPrinterClient::layouts($device);   // list<LayoutDefinition>, turned off ones included
+$layout = AvonezPosPrinterClient::layout('pos/invoice', $device);
+
+$layout->origin;          // 'built-in', 'override' or 'custom'
+$layout->isShipped();     // shipped with the print server, not replaced here
+$layout->isReplaced();    // a shipped layout replaced by a definition saved here
+$layout->isOwn();         // added here; deleting it removes it for good
+$layout->enabled;         // false: withdrawn from every template endpoint
+$layout->hidden;          // true: kept out of the desktop app's lists only — it still prints
+$layout->definition;      // the stored document, as the server gave it
+$layout->printerType();   // the only type of printer it reaches
+```
+
+Writing names a station outright, so the writes live on the connection:
+
+```php
+$printer = AvonezPosPrinterClient::for($device);
+
+$printer->saveLayout($definition);                              // create, or replace a shipped layout
+$printer->saveLayout($definition, 'pos/invoice');               // replace this key
+$printer->setLayoutState('pos/invoice', enabled: false);        // turn it off; hidden: left as it is
+$printer->deleteLayout('label/bin-tag');                        // added here: gone. Replaced: shipped one is back
+$printer->resetLayouts();                                       // forget every saved layout, turn them all on
+
+$bundle = $printer->exportLayouts();                            // what this server has saved
+$bundle = $printer->exportLayouts(['a4/invoice', 'pos/invoice']);// exactly these
+$bundle = $printer->exportLayouts(include: 'all');               // every layout it holds
+
+$printer->inspectLayoutBundle($bundle);                         // what a bundle holds; saves nothing
+$printer->importLayouts($bundle, keys: ['a4/invoice']);          // read part of it back
+$printer->importLayouts($bundle, mode: 'replace');               // make it the whole saved set
+```
+
+**A layout already in use is held to its callers.** A definition replacing one on the
+server may not drop an attribute its callers send, start requiring one they do not send, or
+change the media it is drawn on; adding attributes, relaxing a requirement and redrawing the
+document are free. The print server owns that rule and refuses a breach with a **422**
+naming what to put back, which `PrinterRequestFailed` carries unchanged. The package does
+not keep a second copy of the rule to drift from.
+
+`TemplateDefinition` is unchanged by any of this: it describes a layout **as a caller prints
+it**, `LayoutDefinition` describes it **as stored data**. `GET /api/templates` reports
+neither origin nor switches, so they are not on `TemplateDefinition`.
+
+Bundles come back decoded, not as bytes. A bundle always holds a **list**, so an export of
+one layout is still a one-element list — write it as it came. The desktop app's file
+dialogs filter on `*.print-layout.json`:
+
+```php
+Storage::put('layouts/'.now()->format('Y-m-d').'.print-layout.json', json_encode($bundle));
+```
+
+A screen for this reads best as choose-then-import: `inspectLayoutBundle()` reports, per
+layout, whether its key is `known` here, whether it is `built_in`, what it `replaces` and
+whether it is already the `same`; pass the chosen keys to `importLayouts()`.
+
+> These calls go to the print server directly, so they need its network — the same
+> constraint as every other server-side call here. A station the application server cannot
+> reach is managed from the browser or from the desktop app on the till.
 
 ## Changelog
 
