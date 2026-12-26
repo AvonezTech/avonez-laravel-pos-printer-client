@@ -2,9 +2,6 @@
 
 ## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.4...HEAD)
 
-Tracks the print server's layouts update: layouts are stored data now, and an operator
-can add, correct or turn one off on a running server.
-
 ### Added
 
 - `PrinterRequestFailed::isTemplateDisabled()`, true when a job was refused because an
