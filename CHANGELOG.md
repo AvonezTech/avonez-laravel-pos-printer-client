@@ -1,6 +1,6 @@
 # Release Notes
 
-## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.4...HEAD)
+## [Unreleased](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.5...HEAD)
 
 ### Added
 
@@ -49,6 +49,14 @@
   that genuinely needs `media.label_format` was the one reporting it did not. It now
   satisfies all three — a sheet, in a laser printer, carrying labels. The three predicates
   were never mutually exclusive.
+
+## [v1.0.5](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.4...v1.0.5) - 2026-12-26
+
+Tracks the print server's layouts update. A layout is stored data there now — a definition document an operator can add, correct or withdraw on a running server, rather than something compiled into its build.
+
+Nothing in the print server's existing API changed shape, so this release is additive: no method signature, return type, constructor parameter or config key is altered, and a `templates.cache_ttl` of 300 seconds replaces 3600 because a definition can now change between two calls.
+
+It also fixes two predicates that were wrong against the *current* print server, not only the new one: `isReceipt()` answered false for every POS layout, and `a4/labels` matched none of `isLabel()`, `isDocument()` or `needsLabelFormat()`.
 
 ## [v1.0.4](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.3...v1.0.4) - 2026-12-24
 
@@ -101,7 +109,7 @@ Tracks the print server's updated API.
   `POST /api/templates/{template}/image`. Render a PDF instead — `templatePdf()`, or
   `printTemplateInBrowser()` in the browser.
 
-## [Stable Release](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.0...Stable Release) - 2026-12-08
+## \[Stable Release\](https://github.com/AvonezTech/avonez-laravel-pos-printer-client/compare/v1.0.0...Stable Release) - 2026-12-08
 
 ### Changed
 
